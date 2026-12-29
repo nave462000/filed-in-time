@@ -236,10 +236,9 @@ class _Handler(BaseHTTPRequestHandler):
         if match is None or draft is None:
             raise _RefusedError(HTTPStatus.NOT_FOUND, "There's nothing at this address.")
         if match[2] == "sent":
-            sender = messages.load_sender(self._data_dir)
-            newest = self._newest(store)
-            if reasons := sending.record_by_hand(store, draft, self._today(), newest, sender):
-                raise _RefusedError(HTTPStatus.CONFLICT, " ".join(reasons))
+            if not sending.record_by_hand(store, draft):
+                text = "This exact message isn't approved, or it's on record already."
+                raise _RefusedError(HTTPStatus.CONFLICT, text)
             return _Redirect(f"{draft_path(draft)}?done=saved")
         if match[2] == "settle":
             sending.settle_unknown(store, draft, went_out=form["went_out"] == "yes")

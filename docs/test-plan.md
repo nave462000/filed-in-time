@@ -10,8 +10,8 @@ that haven't yet.
 
 1. **Who's in it.** Single groups with the May 17, 2027 deadline whose contact a person has checked
    against its sources. Chapters and parent organizations are left out, because we may have written
-   to the head office. So is anyone at an address that we've already written to, or that we have a
-   message ready for about a parent organization.
+   to the head office. So is anyone we're already in touch with: we've written to that address, have
+   had an email from it, or have a message ready for it about a parent organization.
 2. **The split.** By February 1, 2027, the groups are split in two at random, with seed 2027.
    Groups that share a contact stay together.
 3. **The February half** hears from us from February 1, 2027. Three weeks later or more, one

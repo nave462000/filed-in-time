@@ -19,7 +19,7 @@ from test_messages import AS_OF
 from test_outreach import FOUND
 from test_research import TARGET
 from test_sending import NEWEST, ONE, STILL, TODAY
-from test_store import DRAFT, ask_to_stop
+from test_store import DRAFT, bounce_back
 
 from filed_in_time import answers, messages, review
 from filed_in_time.messages import UNKNOWN_SENDER
@@ -277,16 +277,22 @@ def test_the_owner_sends_a_web_form_and_records_it(browser: Browser, data: Path)
     assert "1 sent" in browser.get("/").text
 
 
-def test_recording_a_send_follows_the_same_rules_as_sending(browser: Browser, data: Path) -> None:
+def test_only_an_approved_message_can_be_recorded_as_sent(browser: Browser, data: Path) -> None:
     ready(data, browser)
     form = re.search(r'name="token" value="([^"]+)"', browser.get(PAGE).text)
     assert form
-    with open_store(data) as store:
-        ask_to_stop(store, DRAFT.key)
-    reply = browser.post(f"{PAGE}/sent", {"token": form[1]})
-    assert reply.status == 409
-    assert "they asked us to stop" in reply.text
+    browser.submit(PAGE, f"{PAGE}/reject", reason="Wrong contact")
+    assert browser.post(f"{PAGE}/sent", {"token": form[1]}).status == 409
     assert sent(data) == []
+
+
+def test_says_what_a_failed_delivery_means(browser: Browser, data: Path) -> None:
+    with open_store(data) as store:
+        bounce_back(store, DRAFT.key, DRAFT.address)
+    text = browser.get("/replies/1").text
+    assert f"Mail to {DRAFT.address}" in text
+    assert "Nothing else goes to that address because of this" in text
+    assert "Write an answer" not in text
 
 
 @pytest.mark.usefixtures("clock")
@@ -436,7 +442,8 @@ def test_a_wrong_choice_can_be_corrected(browser: Browser, data: Path) -> None:
     with open_store(data) as store:
         assert store.has_answered(DRAFT.key)
     browser.submit("/replies/1", "/replies/1", kind="asked us to stop", then="done")
-    assert "We've stopped writing to them because of this" in browser.get("/replies/1").text
+    page = html.unescape(browser.get("/replies/1").text)
+    assert "We've stopped writing to them because of this" in page
     browser.submit("/replies/1", "/replies/1", kind="something else", then="done")
     with open_store(data) as store:
         assert store.why_never(DRAFT.key, "") == ""

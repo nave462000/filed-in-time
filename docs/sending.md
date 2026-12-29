@@ -15,16 +15,17 @@ can't. Then every one of these is checked again in the moment before each messag
 | It's signed | With the owner's own name and postal address |
 | It hasn't gone out | One message to an organization, and at most one reminder, three weeks later or more |
 | They haven't answered | Any reply ends our outreach, by email or otherwise. One that looks automatic counts too, until the owner has read it |
-| They haven't asked us to stop | That covers the organization, whoever asked and every address we've used for it |
+| Nothing from them is unread | An unread email also holds back any other message to the same address, such as one about a second group |
+| They haven't asked us to stop | That covers the organization, whoever asked and every address we've used for it. So does being unhappy with us, once the owner has marked a reply that way |
 | Every email is accounted for | One that can't be matched to an organization holds everything back until the owner has looked at it |
-| The address works | One that bounces, or that the mail server says doesn't exist, is never tried again |
+| The address works | One that bounces, or that the mail server says doesn't exist, isn't tried again unless the owner says it works after all |
 | It's still true | Every group in the message has to stand the same way in the newest IRS files, and neither those nor the message can be more than 45 days old |
 | It isn't too late | The first deadline it mentions is still ahead |
 | The test allows it | Single groups hear from us only when [the test plan](test-plan.md) says so |
 | Not too many have failed | If 3 or more messages don't arrive, and that's over 1 in 20, everything stops until the owner has looked |
 
-An answer to someone who wrote to us is a different thing. It needs approval like the rest, and can
-only go to the address that wrote.
+An answer to someone who wrote to us is a different thing. It needs approval like the rest, can only
+go to the address that wrote, and never goes to someone who asked us to stop.
 
 **If the connection breaks mid-send**, nobody can know whether that message went out. So it's marked
 before it leaves, and never sent again on its own. If a copy turns up in the Sent folder, that
@@ -90,7 +91,7 @@ filed-in-time send --now
 ```
 
 Messages for a web form are for you to paste in and send. Then press "I've sent this myself" on the
-review page, so the same rules apply to them.
+review page. Otherwise the program would think it's still to go.
 
 **If a message has to wait because its facts have changed,** `--draft` writes it again from the newest
 files. Add `--replace` to do that even for ones you've edited or approved, which then need your
@@ -121,8 +122,9 @@ draft. If the rule mistook something for a request to stop, such as a line about
 saying what it really is lifts the stop. Claude can never do that.
 
 If the program can't tell who an email is about, or can't read it at all, it asks you, and nothing
-goes out until you've said. Ads can be ticked and set aside together. If someone calls, or answers a
-web form, record that on the page of the message they got.
+goes out until you've said. Ads can be ticked and set aside together. Attachments other than text are
+named but not opened, so look at those in your mail program. If someone calls, or answers a web form,
+record that on the page of the message they got.
 
 Claude can do the first pass:
 

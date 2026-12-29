@@ -222,6 +222,24 @@ def test_one_email_the_server_will_not_give_does_not_hide_the_rest(servers: Mail
     assert read() == [None, b"stop"]
 
 
+def test_an_email_that_makes_the_server_hang_up_does_not_block_the_rest(
+    servers: MailServers,
+) -> None:
+    for text in (b"one", b"broken", b"stop"):
+        servers.imap.put(text, NOON)
+    servers.imap.hangs_up_at = {2}
+    assert read() == [b"one", None, b"stop"]
+
+
+def test_a_server_that_is_gone_is_not_an_empty_mailbox(servers: MailServers) -> None:
+    servers.imap.put(b"one", NOON)
+    servers.imap.hangs_up_at = {1}
+    emails = mail.read_mailbox(SETTINGS, "secret", SINCE, {})
+    servers.imap.close()
+    with pytest.raises((mail.READ_ERROR, OSError)):
+        list(emails)
+
+
 @pytest.mark.parametrize("command", ["LIST", "EXAMINE", "SEARCH"])
 def test_a_refusal_never_passes_for_an_empty_mailbox(servers: MailServers, command: str) -> None:
     """Otherwise a request to stop could go unnoticed."""

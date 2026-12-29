@@ -14,7 +14,7 @@ from fake_claude import ANSWER
 from made_up import DECEMBER_2023, MAY
 from test_outreach import PAT, run
 from test_research import TARGET
-from test_store import DRAFT, ask_to_stop
+from test_store import DRAFT, ask_to_stop, bounce_back
 
 from filed_in_time import outreach, sending, trial
 from filed_in_time.deadlines import Month
@@ -26,6 +26,7 @@ from filed_in_time.store import (
     Drawn,
     Half,
     HandCheck,
+    Kind,
     Result,
     Standing,
     Store,
@@ -96,7 +97,7 @@ def test_leaves_out_groups_that_filed_were_written_to_or_said_stop(store: Store)
     add(store, 1, 2, 3, 4, 5)
     store.save_standings({"000000001": FILED, "000000002": STILL._replace(status=Status.CLOSED)})
     ask_to_stop(store, "group:000000003")
-    store.give_up_on("c4@x.example", "mail to it came back")
+    bounce_back(store, "", "c4@x.example")
     assert [finding.target.ein for finding in trial.eligible(store)] == ["000000005"]
     (draft,) = outreach.draft_groups(store.findings()[4:], PAT, store.standings())
     store.start_send(draft, "<1@x>")
@@ -106,6 +107,14 @@ def test_leaves_out_groups_that_filed_were_written_to_or_said_stop(store: Store)
     add(store, 7, address=DRAFT.address.upper())
     store.save([DRAFT])
     assert trial.eligible(store) == [], "or may write to about a parent organization"
+    add(store, 8, address="guest@x.example")
+    when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+    store.save_reply("<g@x>", "parent:0042", "guest@x.example", when, "", "Hi", Kind.OTHER, True)
+    assert trial.eligible(store) == [], "or who has written to us"
+    add(store, 9)
+    answer = DRAFT._replace(key="answer:parent:0042:1", address="c9@x.example")
+    store.save([answer])
+    assert trial.eligible(store) == [], "or whom we're about to answer"
 
 
 def test_leaves_out_parent_organizations(store: Store) -> None:
@@ -240,6 +249,9 @@ def test_nobody_in_the_april_half_hears_early_about_a_parent_organization(store:
         store, DRAFT._replace(address=april.address.upper()), FEBRUARY
     )
     assert why(store, DRAFT, dt.date(2027, 1, 5)) == "", "anyone else at a parent can hear at once"
+    corrected = DRAFT._replace(key=f"group:{april.ein}", address=DRAFT.address)
+    store.save([corrected])
+    assert "April 14" in why(store, DRAFT, FEBRUARY), "the owner has corrected the group's address"
 
 
 def test_a_group_outside_the_test_can_hear_once_the_split_is_made(store: Store) -> None:

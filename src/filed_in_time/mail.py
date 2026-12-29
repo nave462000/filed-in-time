@@ -6,6 +6,7 @@ comes from the FILED_IN_TIME_MAIL_PASSWORD variable, or the command asks for it.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import imaplib
 import re
@@ -231,34 +232,83 @@ def read_mailbox(
     """
     # The server goes by the day in its own time zone, which can be a day before ours.
     first_day = f"{since - dt.timedelta(days=2):%d-%b-%Y}"
-    context = ssl.create_default_context()
-    with imaplib.IMAP4_SSL(settings.imap_host, ssl_context=context, timeout=_TIMEOUT) as box:
-        box.login(settings.user, password)
-        for folder in _folders(_checked(box.list()), settings.skip_folders):
-            numbering = _open(box, folder)
+    with _Mailbox(settings, password) as mailbox:
+        for folder in _folders(mailbox.listing(), settings.skip_folders):
+            numbering = mailbox.open(folder)
             before, last = read_to.get(folder, ("", 0))
             if not numbering or numbering != before:
                 last = 0
-            lines = _checked(box.uid("SEARCH", f"UID {last + 1}:*", "SINCE", first_day))
-            numbers = map(int, b" ".join(filter(None, lines)).split())
-            # A range up to * always has the last email in it, even one that was read before.
-            for number in sorted(number for number in numbers if number > last):
-                status, answer = box.uid("FETCH", str(number), f"(BODY.PEEK[]<0.{MOST_BYTES}>)")
-                # The answer can hold news about other emails too. Only text comes in a pair.
-                raw = next((item[1] for item in answer if isinstance(item, tuple)), None)
-                yield Arrived(folder, numbering, number, raw if status == "OK" else None)
+            for number in mailbox.numbers(last, first_day):
+                yield Arrived(folder, numbering, number, mailbox.fetch(number))
 
 
-def _open(box: imaplib.IMAP4_SSL, folder: str) -> str:
-    """Open a folder, so that nothing in it can change. Returns its numbering."""
-    status, data = box.select(folder, readonly=True)
-    if status != "OK":
-        raise READ_ERROR(
-            f"it wouldn't open the folder {plain_name(folder)}, and said {data}. If no email to "
-            "you can end up there, add it to skip_folders in data/mail.toml"
-        )
-    _, numbering = box.response("UIDVALIDITY")
-    return numbering[0].decode() if numbering and numbering[0] else ""
+class _Mailbox:
+    """A connection to the owner's mailbox. Always encrypted, and it never changes anything."""
+
+    def __init__(self, settings: Settings, password: str) -> None:
+        self._settings = settings
+        self._password = password
+        self._folder = ""
+
+    def __enter__(self) -> _Mailbox:
+        self._connect()
+        return self
+
+    def __exit__(self, *error: object) -> None:
+        with contextlib.suppress(READ_ERROR, OSError):
+            self._box.logout()
+
+    def _connect(self) -> None:
+        context = ssl.create_default_context()
+        host = self._settings.imap_host
+        self._box = imaplib.IMAP4_SSL(host, ssl_context=context, timeout=_TIMEOUT)
+        try:
+            self._box.login(self._settings.user, self._password)
+        except (READ_ERROR, OSError):
+            self._box.shutdown()
+            raise
+
+    def listing(self) -> list[Any]:
+        return _checked(self._box.list())
+
+    def open(self, folder: str) -> str:
+        """Open a folder, so that nothing in it can change. Returns its numbering."""
+        status, data = self._box.select(folder, readonly=True)
+        if status != "OK":
+            raise READ_ERROR(
+                f"it wouldn't open the folder {plain_name(folder)}, and said {data}. If no email "
+                "to you can end up there, add it to skip_folders in data/mail.toml"
+            )
+        self._folder = folder
+        _, numbering = self._box.response("UIDVALIDITY")
+        return numbering[0].decode() if numbering and numbering[0] else ""
+
+    def numbers(self, last: int, first_day: str) -> list[int]:
+        """The numbers of all emails after the last one that was read, in order."""
+        lines = _checked(self._box.uid("SEARCH", f"UID {last + 1}:*", "SINCE", first_day))
+        numbers = map(int, b" ".join(filter(None, lines)).split())
+        # A range up to * always has the last email in it, even one that was read before.
+        return sorted(number for number in numbers if number > last)
+
+    def fetch(self, number: int) -> bytes | None:
+        """One email, or None if the server won't hand it over.
+
+        A broken one can make a server hang up. If that happens twice in a row, it's passed over
+        too. Otherwise nothing after it would ever be read.
+        """
+        for _ in range(2):
+            try:
+                part = f"(BODY.PEEK[]<0.{MOST_BYTES}>)"
+                status, answer = self._box.uid("FETCH", str(number), part)
+            except (READ_ERROR, OSError):
+                self._box.shutdown()
+                self._connect()  # If the server is gone altogether, this fails, and reading stops.
+                self.open(self._folder)
+                continue
+            # The answer can hold news about other emails too. Only text comes in a pair.
+            raw = next((item[1] for item in answer if isinstance(item, tuple)), None)
+            return raw if status == "OK" else None
+        return None
 
 
 def _folders(listing: list[Any], skip_names: Sequence[str] = ()) -> list[str]:

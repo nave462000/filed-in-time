@@ -122,6 +122,7 @@ CREATE TABLE sends (                    -- every message that went out, or may h
     draft_key    TEXT NOT NULL,
     organization TEXT NOT NULL,         -- the key without ":reminder"
     address      TEXT NOT NULL,
+    address_key  TEXT NOT NULL,         -- the same, as messages.same_address writes it
     fingerprint  TEXT NOT NULL,
     message_id   TEXT NOT NULL UNIQUE,
     method       TEXT NOT NULL CHECK (method IN ('email', 'by hand')),
@@ -131,6 +132,7 @@ CREATE TABLE sends (                    -- every message that went out, or may h
     day          TEXT NOT NULL          -- the same moment as a date on this computer's calendar
 ) STRICT;
 CREATE UNIQUE INDEX nothing_is_sent_twice ON sends (draft_key) WHERE state != 'refused';
+CREATE INDEX sends_by_address ON sends (address_key);
 CREATE TRIGGER sends_are_never_deleted BEFORE DELETE ON sends
     BEGIN SELECT RAISE(ABORT, 'the record of a message can''t be deleted'); END;
 -- Except that a copy in the mailbox can prove that a message did go out.
@@ -145,29 +147,20 @@ CREATE TRIGGER what_was_sent_is_never_deleted BEFORE DELETE ON drafts
     WHEN EXISTS (SELECT 1 FROM sends WHERE draft_key = OLD.key AND state != 'refused')
     BEGIN SELECT RAISE(ABORT, 'this has gone out, so its text is kept as it was'); END;
 
-CREATE TABLE dead_addresses (           -- mail to these doesn't arrive
-    address  TEXT PRIMARY KEY,          -- as messages.same_address writes it
-    reason   TEXT NOT NULL,
-    added_at TEXT NOT NULL
-) STRICT;
-CREATE TRIGGER dead_addresses_stay_dead BEFORE DELETE ON dead_addresses
-    BEGIN SELECT RAISE(ABORT, 'no address is ever taken off this list'); END;
-CREATE TRIGGER dead_addresses_never_change BEFORE UPDATE ON dead_addresses
-    BEGIN SELECT RAISE(ABORT, 'this list is only ever added to'); END;
-
--- One that asks us to stop is itself what keeps us from writing again. There's no second list that
--- could disagree with it.
+-- Everything that comes back. A request to stop and a failed delivery keep us from writing again
+-- just by being here. There's no second list that could disagree, and the owner can see each one.
 CREATE TABLE replies (
-    id           INTEGER PRIMARY KEY,
-    message_id   TEXT NOT NULL,         -- the reply's own. Strangers choose these, so not unique
-    organization TEXT NOT NULL,         -- blank until someone says who it's about
-    from_address TEXT NOT NULL,
-    received_at  TEXT NOT NULL,
-    subject      TEXT NOT NULL,
-    body         TEXT NOT NULL,
-    kind         TEXT NOT NULL,
-    summary      TEXT NOT NULL,
-    done         INTEGER NOT NULL DEFAULT 0
+    id             INTEGER PRIMARY KEY,
+    message_id     TEXT NOT NULL,       -- the reply's own. Strangers choose these, so not unique
+    organization   TEXT NOT NULL,       -- blank until someone says who it's about
+    from_address   TEXT NOT NULL,
+    failed_address TEXT NOT NULL,       -- which of ours a failed delivery was for, if it says
+    received_at    TEXT NOT NULL,
+    subject        TEXT NOT NULL,
+    body           TEXT NOT NULL,
+    kind           TEXT NOT NULL,
+    summary        TEXT NOT NULL,
+    done           INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX replies_by_message_id ON replies (message_id);
 
@@ -348,6 +341,8 @@ class SavedReply(NamedTuple):
     kind: Kind
     summary: str
     done: bool
+    failed_address: str = ""
+    """For a failed delivery, which of the addresses we wrote to it was for, if that's clear."""
 
     @property
     def is_by_hand(self) -> bool:
@@ -454,7 +449,6 @@ def open_store(data_dir: Path) -> Iterator[Store]:
     # Every change saves itself, so nothing keeps the file locked while a command waits.
     connection = sqlite3.connect(path, timeout=30, isolation_level=None)
     connection.row_factory = sqlite3.Row
-    connection.create_function("same_address", 1, messages.same_address, deterministic=True)
     try:
         connection.execute("PRAGMA foreign_keys = ON")
         (version,) = connection.execute("PRAGMA user_version").fetchone()
@@ -669,8 +663,8 @@ class Store:
         now = _now()
         added = self._connection.execute(
             "INSERT OR IGNORE INTO sends (draft_key, organization, address, fingerprint, "
-            "message_id, method, state, note, started_at, day) "
-            "SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'started', '', ?7, ?8 WHERE ?9 IS NULL OR ?9 > "
+            "message_id, method, state, note, started_at, day, address_key) "
+            "SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'started', '', ?7, ?8, ?10 WHERE ?9 IS NULL OR ?9 > "
             "(SELECT count(*) FROM sends "
             "WHERE method = 'email' AND state != 'refused' AND day = ?8)",
             (
@@ -683,6 +677,7 @@ class Store:
                 now,
                 _local_day(now).isoformat(),
                 limit,
+                messages.same_address(draft.address),
             ),
         )
         return added.rowcount > 0
@@ -724,33 +719,61 @@ class Store:
         ).fetchone()
         return int(row["count"])
 
+    def failures(self) -> tuple[int, int]:
+        """How many messages didn't arrive, as far as the owner hasn't looked, and of how many."""
+        row = self._connection.execute(
+            "SELECT (SELECT count(*) FROM replies WHERE kind = ? AND NOT done) AS failed, "
+            "(SELECT count(*) FROM sends) AS tried",
+            (Kind.BOUNCED,),
+        ).fetchone()
+        return row["failed"], row["tried"]
+
     def was_refused(self, draft_key: str) -> bool:
         """Whether a mail server has turned this draft down before."""
         query = "SELECT 1 FROM sends WHERE draft_key = ? AND state = 'refused' LIMIT 1"
         return any(self._connection.execute(query, (draft_key,)))
 
-    def give_up_on(self, address: str, reason: str) -> None:
-        """Never try an address again, because mail to it doesn't arrive."""
-        self._connection.execute(
-            "INSERT OR IGNORE INTO dead_addresses (address, reason, added_at) VALUES (?, ?, ?)",
-            (messages.same_address(address), reason, _now()),
-        )
-
     def why_never(self, organization: str, address: str) -> str:
-        """Why this organization or address must be left alone. Blank if it needn't be.
+        """Why no outreach may go to this organization or address. Blank if it may."""
+        if self._concerns(Kind.STOP, organization, address):
+            return THEY_SAID_STOP
+        if self._concerns(Kind.UPSET, organization, address):
+            return "they were unhappy to hear from us"
+        return "mail to it doesn't arrive" if self._is_dead(address) else ""
 
-        A request to stop covers the organization, whoever asked, and every address we've used for
-        that organization, because the same address can serve another one.
+    def _concerns(self, kind: Kind, organization: str, address: str) -> bool:
+        """Whether an email of this kind is about an organization or an address.
+
+        It's about the organization, whoever wrote it, and every address we've used for that
+        organization, because the same address can serve another one.
         """
-        row = self._connection.execute(
-            "SELECT ?4 AS reason FROM replies WHERE kind = ?1 AND ("
+        query = (
+            "SELECT 1 FROM replies WHERE kind = ?1 AND ("
             "(organization != '' AND organization = ?2) "
             "OR (from_address != '' AND from_address = ?3) "
-            "OR organization IN (SELECT organization FROM sends WHERE same_address(address) = ?3)) "
-            "UNION ALL SELECT reason FROM dead_addresses WHERE address = ?3 LIMIT 1",
-            (Kind.STOP, organization, messages.same_address(address), THEY_SAID_STOP),
-        ).fetchone()
-        return row["reason"] if row else ""
+            "OR organization IN (SELECT organization FROM sends WHERE address_key = ?3)) "
+            "LIMIT 1"
+        )
+        wanted = (kind, organization, messages.same_address(address))
+        return any(self._connection.execute(query, wanted))
+
+    def _is_dead(self, address: str) -> bool:
+        """Whether mail to an address has failed. If a report doesn't say which, that's each one."""
+        query = (
+            "SELECT 1 FROM replies WHERE kind = ?1 AND ?2 != '' AND (failed_address = ?2 "
+            "OR (failed_address = '' AND organization IN "
+            "(SELECT organization FROM sends WHERE address_key = ?2))) LIMIT 1"
+        )
+        return any(self._connection.execute(query, (Kind.BOUNCED, messages.same_address(address))))
+
+    def has_unread(self, address: str) -> bool:
+        """Whether an email from an address, or about something we sent there, is still unread."""
+        query = (
+            "SELECT 1 FROM replies WHERE NOT done AND kind != ?1 AND (from_address = ?2 "
+            "OR organization IN (SELECT organization FROM sends WHERE address_key = ?2)) "
+            "LIMIT 1"
+        )
+        return any(self._connection.execute(query, (Kind.BOUNCED, messages.same_address(address))))
 
     def subjects(self) -> set[str]:
         """The EIN of every group that a draft is about or that we've researched."""
@@ -810,6 +833,7 @@ class Store:
         body: str,
         kind: Kind,
         done: bool = False,
+        failed_address: str = "",
     ) -> bool:
         """Keep a reply. Returns whether it's new.
 
@@ -818,7 +842,8 @@ class Store:
         """
         saved = self._connection.execute(
             "INSERT INTO replies (message_id, organization, from_address, received_at, "
-            "subject, body, kind, summary, done) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, '', ?8 "
+            "subject, body, kind, summary, done, failed_address) "
+            "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, '', ?8, ?9 "
             "WHERE NOT EXISTS (SELECT 1 FROM replies WHERE message_id = ?1 "
             "AND from_address = ?3 AND subject = ?5 AND body = ?6)",
             (
@@ -830,6 +855,7 @@ class Store:
                 body,
                 kind,
                 done,
+                messages.same_address(failed_address),
             ),
         )
         return saved.rowcount > 0
@@ -875,15 +901,16 @@ class Store:
         """Whether someone there may have been in touch.
 
         An email that looks automatic counts until the owner has read it and set it aside. Help
-        desks label what people write as automatic, too.
+        desks label what people write as automatic, too. And once we've answered, it doesn't matter
+        what the label says.
         """
-        return any(
-            self._connection.execute(
-                "SELECT 1 FROM replies WHERE organization = ? AND kind != ? "
-                "AND NOT (kind = ? AND done) LIMIT 1",
-                (organization, Kind.BOUNCED, Kind.AUTOMATIC),
-            )
+        query = (
+            "SELECT 1 FROM replies WHERE organization = ?1 AND kind != ?2 "
+            "AND NOT (kind = ?3 AND done) UNION ALL "
+            "SELECT 1 FROM sends WHERE organization = ?1 AND draft_key LIKE ?4 LIMIT 1"
         )
+        wanted = (organization, Kind.BOUNCED, Kind.AUTOMATIC, f"{ANSWER}%")
+        return any(self._connection.execute(query, wanted))
 
     def read_to(self, mailbox: str) -> dict[str, tuple[str, int]]:
         """How far each folder of a mailbox has been read: its numbering, and the last number."""
@@ -916,6 +943,15 @@ class Store:
             Drawn(row["ein"], Half(row["half"]), _month(row["last_filed"]), row["address"])
             for row in rows
         ]
+
+    def april_addresses(self) -> set[str]:
+        """Every address of the April half, as drawn and as the owner has corrected it since."""
+        rows = self._connection.execute(
+            "SELECT address FROM draw WHERE half = ?1 UNION SELECT drafts.address FROM drafts "
+            "JOIN draw ON drafts.key = 'group:' || draw.ein WHERE half = ?1",
+            (Half.APRIL,),
+        )
+        return {messages.same_address(row["address"]) for row in rows}
 
     def save_results(self, results: Iterable[Result]) -> None:
         with self._together():
@@ -1045,6 +1081,7 @@ def _reply(row: sqlite3.Row) -> SavedReply:
         Kind(row["kind"]),
         row["summary"],
         bool(row["done"]),
+        row["failed_address"],
     )
 
 

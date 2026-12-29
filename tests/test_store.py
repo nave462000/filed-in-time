@@ -56,6 +56,15 @@ def ask_to_stop(store: Store, organization: str, person: str = "robin@home.examp
     store.save_reply(message_id, organization, person, when, "", "Stop", Kind.STOP)
 
 
+def bounce_back(store: Store, organization: str, address: str = "") -> None:
+    """As if a message had come back undelivered."""
+    when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+    message_id = f"<failed.{organization}.{address}>"
+    store.save_reply(
+        message_id, organization, "", when, "", "", Kind.BOUNCED, failed_address=address
+    )
+
+
 def current(store: Store) -> Draft:
     draft = store.draft(DRAFT.key)
     assert draft
@@ -227,7 +236,7 @@ def test_remembers_how_far_each_folder_was_read(store: Store) -> None:
 
 
 def test_two_spellings_of_a_web_address_are_one(store: Store) -> None:
-    store.give_up_on("https://www.Chess.example/contact/", "it's gone")
+    bounce_back(store, "", "https://www.Chess.example/contact/")
     assert store.why_never("", "http://chess.example/contact#form")
     assert not store.why_never("", "https://chess.example/about")
 

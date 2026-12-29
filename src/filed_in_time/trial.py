@@ -43,11 +43,10 @@ class PlanError(Exception):
 def eligible(store: Store) -> list[Finding]:
     """Groups whose contact a person has checked, that still need to file, and that can wait."""
     standings = store.standings()
-    written_to = {same_address(send.address) for send in store.sends()}
-    # Whoever hears from us for a parent organization can't also be in the half that waits.
-    parents = {
-        same_address(draft.address) for draft in store.drafts() if draft.key.startswith("parent:")
-    }
+    # Whoever has heard from us, soon will, or has written to us can't be in the half that waits.
+    in_touch = {same_address(send.address) for send in store.sends()}
+    in_touch |= {same_address(d.address) for d in store.drafts() if not d.key.startswith("group:")}
+    in_touch |= {reply.from_address for reply in store.replies()}
     return [
         finding
         for finding in store.findings()
@@ -62,7 +61,7 @@ def eligible(store: Store) -> list[Finding]:
         and not standing.is_parent
         and standing.status == Status.AT_RISK
         and standing.last_filed == finding.target.last_filed
-        and same_address(finding.answer["contact"]["value"]) not in written_to | parents
+        and same_address(finding.answer["contact"]["value"]) not in in_touch
         and not store.why_never(f"group:{finding.target.ein}", finding.answer["contact"]["value"])
     ]
 
@@ -124,9 +123,9 @@ def reasons_to_wait(draft: Draft, store: Store, today: dt.date) -> list[str]:
             return ["Single groups wait until they've been split for the test: docs/test-plan.md"]
         if today < FEBRUARY:
             return [f"Single groups start to hear from us on {long_date(FEBRUARY)}."]
-    april = [group for group in drawn if group.half is Half.APRIL]
-    is_in_it = draft.organization_key in {f"group:{group.ein}" for group in april}
-    if not is_in_it and same_address(draft.address) not in {group.address for group in april}:
+    april = {f"group:{group.ein}" for group in drawn if group.half is Half.APRIL}
+    is_in_it = draft.organization_key in april
+    if not is_in_it and same_address(draft.address) not in store.april_addresses():
         return []
     if today < APRIL:
         whose = "It's in the half that hears" if is_in_it else "Its contact is also one who hears"
