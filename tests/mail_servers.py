@@ -96,8 +96,8 @@ class ImapServer(_Server):
         self.flags: dict[str, str] = {}
         self.withheld: set[int] = set()
         """Emails of the inbox it answers NO for."""
-        self.hangs_up_at: set[int] = set()
-        """Emails of the inbox that make it close the connection, every time."""
+        self.hangs_up_at: dict[int, int] = {}
+        """Emails of the inbox that make it close the connection, and how many times."""
         self.interrupts = False
         """Whether news about another email comes before each one, as when a phone opens it."""
         self.refuses = ""
@@ -152,7 +152,8 @@ class ImapServer(_Server):
                     client.sendall(f"* SEARCH {some}".rstrip().encode() + b"\r\n")
             elif name == "FETCH":
                 number = int(command.split()[2])
-                if folder is self.folders["INBOX"] and number in self.hangs_up_at:
+                if folder is self.folders["INBOX"] and self.hangs_up_at.get(number):
+                    self.hangs_up_at[number] -= 1
                     return
                 if folder is self.folders["INBOX"] and number in self.withheld:
                     client.sendall(f"{tag} NO can't read it\r\n".encode())
