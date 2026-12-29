@@ -292,7 +292,23 @@ def test_says_what_a_failed_delivery_means(browser: Browser, data: Path) -> None
     text = browser.get("/replies/1").text
     assert f"Mail to {DRAFT.address}" in text
     assert "Nothing else goes to that address because of this" in text
-    assert "Write an answer" not in text
+
+
+@pytest.mark.parametrize(
+    ("kind", "sender", "can_answer"),
+    [
+        (Kind.UNSORTED, "robin@x.example", True),
+        (Kind.UNSORTED, "", False),
+        (Kind.BOUNCED, "mailer-daemon@x.example", False),
+    ],
+)
+def test_offers_an_answer_only_where_someone_could_read_it(
+    browser: Browser, data: Path, kind: Kind, sender: str, can_answer: bool
+) -> None:
+    when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+    with open_store(data) as store:
+        store.save_reply("<r@x>", DRAFT.key, sender, when, "Hi", "Hi", kind)
+    assert ("Write an answer" in browser.get("/replies/1").text) is can_answer
 
 
 @pytest.mark.usefixtures("clock")

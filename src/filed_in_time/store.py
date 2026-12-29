@@ -710,7 +710,7 @@ class Store:
     def _is_dead(self, address: str) -> bool:
         """Whether mail to an address has failed. If a report doesn't say which, that's each one."""
         query = (
-            "SELECT 1 FROM replies WHERE kind = ?1 AND ?2 != '' AND (failed_address = ?2 "
+            "SELECT 1 FROM replies WHERE kind = ?1 AND (failed_address = ?2 "
             "OR (failed_address = '' AND organization IN "
             "(SELECT organization FROM sends WHERE address_key = ?2))) LIMIT 1"
         )
@@ -719,11 +719,10 @@ class Store:
     def has_unread(self, address: str) -> bool:
         """Whether an email from an address, or about something we sent there, is still unread."""
         query = (
-            "SELECT 1 FROM replies WHERE NOT done AND kind != ?1 AND (from_address = ?2 "
-            "OR organization IN (SELECT organization FROM sends WHERE address_key = ?2)) "
-            "LIMIT 1"
+            "SELECT 1 FROM replies WHERE NOT done AND (from_address = ?1 "
+            "OR organization IN (SELECT organization FROM sends WHERE address_key = ?1)) LIMIT 1"
         )
-        return any(self._connection.execute(query, (Kind.BOUNCED, messages.same_address(address))))
+        return any(self._connection.execute(query, (messages.same_address(address),)))
 
     def subjects(self) -> set[str]:
         """The EIN of every group that a draft is about or that we've researched."""

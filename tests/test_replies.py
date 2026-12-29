@@ -179,6 +179,9 @@ def test_a_copy_with_another_id_still_shows_that_a_message_went_out(store: Store
 def test_our_text_sent_back_to_us_is_a_reply(store: Store) -> None:
     same_subject = {"Subject": DRAFT.message.subject, "To": SETTINGS.from_address}
     assert collect(store, email(OURS, **same_subject)) == {Kind.UNSORTED: 1}
+    passed_on = same_subject | {"To": DRAFT.address, "Message_ID": "<3@x.example>"}
+    assert collect(store, email(OURS, **passed_on)) == {Kind.UNSORTED: 1}, "or passed on"
+    assert collect(store, email("Please stop", Message_ID=SENT)) == {Kind.STOP: 1}, "not our words"
     group = {"From": f"'Robin' via Hello <{SETTINGS.from_address}>", "Message_ID": "<2@x.example>"}
     assert collect(store, email(OURS, Subject="Unsubscribe", **group)) == {Kind.STOP: 1}
 
@@ -548,6 +551,28 @@ def test_the_owner_can_correct_a_failed_delivery(store: Store) -> None:
     store.finish_reply(only(store).id)
     assert store.why_never(DRAFT.key, DRAFT.address) == ""
     assert not store.has_answered(DRAFT.key), "so the reminder can go"
+
+
+@pytest.mark.parametrize(
+    ("named", "headers", "dead"),
+    [
+        ("robin@chess.example", b"", "robin@chess.example"),
+        ("old.treasurer@forward.example", f"References: {SENT}\n".encode(), DRAFT.address),
+    ],
+    ids=["names it", "quotes our ID"],
+)
+def test_a_failure_at_one_address_leaves_the_others_alone(
+    store: Store, named: str, headers: bytes, dead: str
+) -> None:
+    answer = DRAFT._replace(key=f"answer:{DRAFT.key}:1", address="robin@chess.example")
+    store.start_send(answer, "<2.filed-in-time@project.example>")
+    subject = f"Subject: Undeliverable: {DRAFT.message.subject}\n".encode()
+    raw = headers + bounce(address=named).replace(
+        b"Subject: Delivery Status Notification\n", subject
+    )
+    assert collect(store, raw) == {Kind.BOUNCED: 1}
+    for address in (DRAFT.address, "robin@chess.example"):
+        assert (store.why_never("", address) != "") is (address == dead)
 
 
 @pytest.mark.parametrize("address", ["", "old.treasurer@forward.example"])
