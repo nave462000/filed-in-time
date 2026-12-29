@@ -15,7 +15,7 @@ can't. Then every one of these is checked again in the moment before each messag
 | It's signed | With the owner's own name and postal address |
 | It hasn't gone out | One message to an organization, and at most one reminder, three weeks later or more |
 | They haven't answered | Any reply ends our outreach, by email or otherwise. One that looks automatic counts too, until the owner has read it |
-| They haven't asked us to stop | That covers the organization, whoever asked and every address we've used for it, for good |
+| They haven't asked us to stop | That covers the organization, whoever asked and every address we've used for it |
 | Every email is accounted for | One that can't be matched to an organization holds everything back until the owner has looked at it |
 | The address works | One that bounces, or that the mail server says doesn't exist, is never tried again |
 | It's still true | Every group in the message has to stand the same way in the newest IRS files, and neither those nor the message can be more than 45 days old |
@@ -28,8 +28,8 @@ only go to the address that wrote.
 
 **If the connection breaks mid-send**, nobody can know whether that message went out. So it's marked
 before it leaves, and never sent again on its own. If a copy turns up in the Sent folder, that
-settles it. If not, the review page asks the owner. The database itself refuses to record a second
-send of the same draft.
+settles it, whatever the owner thought. If not, the review page asks. The database itself refuses to
+record a second send of the same draft.
 
 **If the mail server turns something down**, only a clear "no such address" counts against the
 person. Anything else, such as a limit or a wrong setting, is probably our problem, so the run stops
@@ -69,6 +69,9 @@ The password doesn't go in there. The program asks for it, or reads it from
 `FILED_IN_TIME_MAIL_PASSWORD`. A name or address that could pass for the IRS or another government
 office is refused.
 
+If the mailbox lists a folder that can't be opened, such as one a colleague shares, the program stops
+and names it. When no email to you can end up there, add `skip_folders = ["Its name"]`.
+
 ## Sending
 
 ```bash
@@ -106,15 +109,20 @@ filed-in-time parents --remind
 filed-in-time replies
 ```
 
-This reads the mailbox without changing it, spam and archive included, and fixed rules handle what's
-clear. A message that says "stop", in any of the usual ways, takes effect at once, wherever in the
-email it's typed. So does the Unsubscribe button of a mail program, and a failed delivery. No model
-and no person is needed for any of these, and when in doubt the rule stops writing.
+This reads whatever is new in the mailbox, spam and archive included, without changing anything
+there. Fixed rules handle what's clear. A message that says "stop", in any of the usual ways, takes
+effect at once, wherever in the email it's typed. So does the Unsubscribe button of a mail program,
+and a failed delivery. No model and no person is needed for any of these, and when in doubt the rule
+stops writing.
 
-Everything else waits on the review page under Replies. There you say what it is, pick texts for an
-answer, and approve the result like any other draft. If the program can't tell who an email is
-about, or can't read it at all, it asks you, and nothing goes out until you've said. If someone
-calls, or answers a web form, record that on the page of the message they got.
+Everything then waits on the review page under Replies, except an email that says "stop" and nothing
+else. There you say what it is, pick texts for an answer, and approve the result like any other
+draft. If the rule mistook something for a request to stop, such as a line about some mailing list,
+saying what it really is lifts the stop. Claude can never do that.
+
+If the program can't tell who an email is about, or can't read it at all, it asks you, and nothing
+goes out until you've said. Ads can be ticked and set aside together. If someone calls, or answers a
+web form, record that on the page of the message they got.
 
 Claude can do the first pass:
 

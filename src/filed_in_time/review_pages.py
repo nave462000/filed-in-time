@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import textwrap
 import urllib.parse
 from collections.abc import Iterable, Mapping, Sequence
 
@@ -407,7 +408,7 @@ def _link(url: str) -> Html:
 # Replies
 
 
-def reply_list(replies: Sequence[SavedReply], names: Mapping[str, str]) -> Html:
+def reply_list(replies: Sequence[SavedReply], names: Mapping[str, str], token: str) -> Html:
     if not replies:
         return Html("<h1>Replies</h1><p>None yet. docs/sending.md explains how to fetch them.</p>")
     unmatched = [reply for reply in replies if not reply.done and not reply.organization]
@@ -418,11 +419,44 @@ def reply_list(replies: Sequence[SavedReply], names: Mapping[str, str]) -> Html:
         done=len(replies) - len(waiting) - len(unmatched),
         tables=join(
             [
-                _reply_table("Not matched. Nothing goes out until you've looked", unmatched, names),
+                _unmatched(unmatched, token),
                 _reply_table("To read", waiting, names),
                 _reply_table("Dealt with", [reply for reply in replies if reply.done], names),
             ]
         ),
+    )
+
+
+def _unmatched(replies: Sequence[SavedReply], token: str) -> Html:
+    """The emails that hold everything back, with a quick way to clear those that needn't."""
+    if not replies:
+        return Html("")
+    rows = join(
+        fill(
+            """<tr><td><input type="checkbox" name="reply_{number}"
+aria-label="Set aside {address}"></td>
+<td><a href="/replies/{number}">{address}</a></td><td>{kind}</td>
+<td>{subject}<br><span class="quiet">{start}</span></td><td class="date">{received}</td></tr>""",
+            number=reply.id,
+            address=reply.from_address or "Sender not known",
+            kind=_kind(reply.kind),
+            subject=reply.subject or "(No subject)",
+            start=textwrap.shorten(reply.body, 120, placeholder=" ..."),
+            received=_date(reply.received_at),
+        )
+        for reply in replies
+    )
+    return fill(
+        """<form class="card warn" method="post" action="/replies/aside">{token}
+<h2>Nothing goes out until you've looked at these</h2>
+<p>The program can't tell who they're about. Open any that could be from someone we wrote to. Tick
+the others, such as ads.</p>
+<div class="scroll"><table class="replies unmatched">
+<thead><tr><th><span class="hidden">Set aside</span></th><th>From</th><th>What it is</th>
+<th>In short</th><th>Received</th></tr></thead><tbody>{rows}</tbody></table></div>
+<button>Set aside the ones I ticked</button></form>""",
+        token=_token(token),
+        rows=rows,
     )
 
 
@@ -434,7 +468,7 @@ def _reply_table(title: str, replies: Sequence[SavedReply], names: Mapping[str, 
             """<tr><td><a href="/replies/{number}">{organization}</a></td><td>{kind}</td>
 <td>{summary}</td><td class="date">{received}</td></tr>""",
             number=reply.id,
-            organization=names.get(reply.organization, reply.organization) or "Not matched",
+            organization=names.get(reply.organization, reply.organization) or "Nobody we wrote to",
             kind=_kind(reply.kind),
             summary=reply.summary or reply.subject,
             received=_date(reply.received_at),
@@ -473,7 +507,7 @@ def reply_card(reply: SavedReply, ours: Sequence[str]) -> Html:
 {summary}<pre class="message">{said}</pre>
 <details><summary>The whole email</summary><pre class="message">{body}</pre></details>""",
         kind=_kind(reply.kind),
-        address=reply.from_address or "Not by email",
+        address=reply.from_address or ("Not by email" if reply.is_by_hand else "Sender not known"),
         received=_date(reply.received_at),
         summary=fill("<p>In short: {text}</p>", text=reply.summary) if reply.summary else Html(""),
         said=said or "(Nothing besides our own message. Check the whole email to be sure.)",
@@ -491,17 +525,29 @@ def reply_detail(
 ) -> Html:
     """`ours` is what we wrote to them. `names` are all the organizations it could be about."""
     links = [(first, "Our message to them"), (answer, "Our answer")]
-    is_open = not reply.organization and not reply.done
+    who = _who_form(reply, names, token)
+    if reply.organization or reply.done:
+        forms = [
+            _settle_form(reply, token, can_answer=first is not None and reply.from_address != ""),
+            fill("<details><summary>It's about someone else</summary>{who}</details>", who=who),
+        ]
+    else:
+        forms = [
+            fill(
+                """<div class="card warn"><h2>Who is this about?</h2>
+<p>The program can't tell. It could be a request to stop, so nothing else goes out until you've
+said.</p>{who}</div>""",
+                who=who,
+            )
+        ]
     return fill(
         """<p><a href="/replies">All replies</a></p>
 <h1>{organization}</h1>
 <div class="columns"><section aria-label="Reply">{card}</section>
-<section aria-label="What to do">{form}{links}</section></div>""",
+<section aria-label="What to do">{forms}{links}</section></div>""",
         organization=first.organization if first else reply.subject or "An email",
         card=reply_card(reply, ours),
-        form=_place_form(reply, names, token)
-        if is_open
-        else (_settle_form(reply, token) if reply.organization else Html("")),
+        forms=join(forms),
         links=join(
             fill('<p><a href="{path}">{label}</a></p>', path=draft_path(draft), label=label)
             for draft, label in links
@@ -510,20 +556,18 @@ def reply_detail(
     )
 
 
-def _place_form(reply: SavedReply, names: Mapping[str, str], token: str) -> Html:
+def _who_form(reply: SavedReply, names: Mapping[str, str], token: str) -> Html:
     options = join(
         fill('<option value="{key}">{name}</option>', key=key, name=name)
         for key, name in sorted(names.items(), key=lambda pair: pair[1])
+        if key != reply.organization
     )
     return fill(
-        """<form class="card warn" method="post" action="/replies/{number}/place">{token}
-<h2>Who is this about?</h2>
-<p>The program can't tell. It could be a request to stop, so nothing else goes out until you've
-said.</p>
+        """<form method="post" action="/replies/{number}/place">{token}
 <label>Organization <select name="organization" required>
 <option value="" disabled selected>Choose one</option>{options}
 <option value="{nobody}">Nobody we wrote to</option></select></label>
-<button class="go">Save</button></form>""",
+<button>Save</button></form>""",
         number=reply.id,
         token=_token(token),
         options=options,
@@ -531,7 +575,7 @@ said.</p>
     )
 
 
-def _settle_form(reply: SavedReply, token: str) -> Html:
+def _settle_form(reply: SavedReply, token: str, can_answer: bool) -> Html:
     kinds = join(
         fill(
             '<label class="choice"><input type="radio" name="kind" value="{kind}" required'
@@ -541,7 +585,7 @@ def _settle_form(reply: SavedReply, token: str) -> Html:
             checked=Html(" checked") if kind is reply.kind else Html(""),
         )
         for kind in Kind
-        if kind not in (Kind.UNSORTED, Kind.BOUNCED)
+        if kind is not Kind.UNSORTED and (kind is not Kind.BOUNCED or reply.kind is kind)
     )
     texts = join(
         fill(
@@ -551,20 +595,28 @@ def _settle_form(reply: SavedReply, token: str) -> Html:
         )
         for key, text in answers.TEXTS.items()
     )
-    return fill(
-        """<form class="card" method="post" action="/replies/{number}">{token}
-<h2>What to do</h2>
-<fieldset><legend>What is it?</legend>{kinds}</fieldset>
-<details><summary>Write an answer</summary>
+    answer = fill(
+        """<details><summary>Write an answer</summary>
 <fieldset><legend>Reviewed texts to put in it</legend>{texts}
 <label class="choice"><input type="checkbox" name="needs_own_words"> Something else, in my own
 words</label></fieldset>
-<button name="then" value="answer" class="go">Draft it, for me to approve</button></details>
+<button name="then" value="answer" class="go">Draft it, for me to approve</button></details>""",
+        texts=texts,
+    )
+    stopped = Html(
+        """<p>We've stopped writing to them because of this. If it isn't really a request to stop,
+such as a line at the end about some mailing list, say what it is instead.</p>"""
+    )
+    return fill(
+        """<form class="card" method="post" action="/replies/{number}">{token}
+<h2>What to do</h2>{stopped}
+<fieldset><legend>What is it?</legend>{kinds}</fieldset>{answer}
 <div class="actions"><button name="then" value="done">No answer needed</button></div></form>""",
         number=reply.id,
         token=_token(token),
+        stopped=stopped if reply.kind is Kind.STOP else Html(""),
         kinds=kinds,
-        texts=texts,
+        answer=answer if can_answer else Html(""),
     )
 
 

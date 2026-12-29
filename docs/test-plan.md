@@ -10,7 +10,8 @@ that haven't yet.
 
 1. **Who's in it.** Single groups with the May 17, 2027 deadline whose contact a person has checked
    against its sources. Chapters and parent organizations are left out, because we may have written
-   to the head office. So is anyone at an address we've already written to.
+   to the head office. So is anyone at an address that we've already written to, or that we have a
+   message ready for about a parent organization.
 2. **The split.** By February 1, 2027, the groups are split in two at random, with seed 2027.
    Groups that share a contact stay together.
 3. **The February half** hears from us from February 1, 2027. Three weeks later or more, one
@@ -55,7 +56,7 @@ that the messages caused it.
 
 - The split happens once. The database refuses to change it.
 - No single group hears before the split or before February 1. None in the April half hears before
-  April 14, or before the result is recorded. That goes for any other group at the same address.
+  April 14, or before the result is recorded. Any other message to the same address waits as well.
 - Nobody sees a result before April 12. It's recorded once and can't be changed.
 - The split has a fingerprint that names no one. It goes in the table below before the first
   message, so anyone can later check that no group was swapped.

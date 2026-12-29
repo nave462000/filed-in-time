@@ -44,6 +44,10 @@ def eligible(store: Store) -> list[Finding]:
     """Groups whose contact a person has checked, that still need to file, and that can wait."""
     standings = store.standings()
     written_to = {same_address(send.address) for send in store.sends()}
+    # Whoever hears from us for a parent organization can't also be in the half that waits.
+    parents = {
+        same_address(draft.address) for draft in store.drafts() if draft.key.startswith("parent:")
+    }
     return [
         finding
         for finding in store.findings()
@@ -58,7 +62,7 @@ def eligible(store: Store) -> list[Finding]:
         and not standing.is_parent
         and standing.status == Status.AT_RISK
         and standing.last_filed == finding.target.last_filed
-        and same_address(finding.answer["contact"]["value"]) not in written_to
+        and same_address(finding.answer["contact"]["value"]) not in written_to | parents
         and not store.why_never(f"group:{finding.target.ein}", finding.answer["contact"]["value"])
     ]
 
@@ -109,21 +113,26 @@ def is_comparison(drawn: list[Drawn]) -> bool:
 
 
 def reasons_to_wait(draft: Draft, store: Store, today: dt.date) -> list[str]:
-    """What the plan says about when a single group may hear from us."""
+    """What the plan says about when a message may go out.
+
+    It's about single groups. But nobody in the April half may hear early about anyone else either,
+    so any message to the same address waits as well.
+    """
     drawn = store.drawn()
-    if not drawn:
-        return ["Single groups wait until they've been split for the test: docs/test-plan.md"]
-    if today < FEBRUARY:
-        return [f"Single groups start to hear from us on {long_date(FEBRUARY)}."]
-    # By address too, so nobody in the April half hears early about another group of theirs.
+    if draft.organization_key.startswith("group:"):
+        if not drawn:
+            return ["Single groups wait until they've been split for the test: docs/test-plan.md"]
+        if today < FEBRUARY:
+            return [f"Single groups start to hear from us on {long_date(FEBRUARY)}."]
     april = [group for group in drawn if group.half is Half.APRIL]
-    if draft.organization_key in {f"group:{group.ein}" for group in april} or same_address(
-        draft.address
-    ) in {group.address for group in april}:
-        if today < APRIL:
-            return [f"It's in the half that hears from us on {long_date(APRIL)}."]
-        if not store.results():
-            return ["Record the test's result first: filed-in-time measure --result"]
+    is_in_it = draft.organization_key in {f"group:{group.ein}" for group in april}
+    if not is_in_it and same_address(draft.address) not in {group.address for group in april}:
+        return []
+    if today < APRIL:
+        whose = "It's in the half that hears" if is_in_it else "Its contact is also one who hears"
+        return [f"{whose} from us on {long_date(APRIL)}."]
+    if not store.results():
+        return ["Record the test's result first: filed-in-time measure --result"]
     return []
 
 
@@ -151,7 +160,8 @@ def record_result(store: Store, today: dt.date, newest: dt.date) -> None:
     for group in store.drawn():
         now = standings.get(group.ein)
         filed = now is not None and (
-            now.last_filed > group.last_filed or now.status == Status.FILED_SINCE
+            (now.last_filed is not None and now.last_filed > group.last_filed)
+            or now.status == Status.FILED_SINCE
         )
         results.append(Result(group.ein, filed, newest))
     store.save_results(results)

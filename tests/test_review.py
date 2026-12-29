@@ -19,7 +19,7 @@ from test_messages import AS_OF
 from test_outreach import FOUND
 from test_research import TARGET
 from test_sending import NEWEST, ONE, STILL, TODAY
-from test_store import DRAFT
+from test_store import DRAFT, ask_to_stop
 
 from filed_in_time import answers, messages, review
 from filed_in_time.messages import UNKNOWN_SENDER
@@ -282,7 +282,7 @@ def test_recording_a_send_follows_the_same_rules_as_sending(browser: Browser, da
     form = re.search(r'name="token" value="([^"]+)"', browser.get(PAGE).text)
     assert form
     with open_store(data) as store:
-        store.never_contact(DRAFT.key, "", "they asked us to stop")
+        ask_to_stop(store, DRAFT.key)
     reply = browser.post(f"{PAGE}/sent", {"token": form[1]})
     assert reply.status == 409
     assert "they asked us to stop" in reply.text
@@ -388,7 +388,7 @@ def test_the_owner_says_who_an_unmatched_email_is_about(browser: Browser, data: 
         store.save_reply("<n@x>", "", "news@shop.example", when, "Sale", "Buy", Kind.UNSORTED)
     text = browser.get("/replies").text
     assert "Nothing goes out until you" in text
-    assert text.count("Not matched") >= 2
+    assert "robin@home.example" in text
     assert '<option value="parent:0042">Chess League</option>' in browser.get("/replies/1").text
     browser.submit("/replies/1", "/replies/1/place", organization="parent:0042")
     assert browser.submit("/replies/2", "/replies/2/place", organization="").status == 400
@@ -398,6 +398,36 @@ def test_the_owner_says_who_an_unmatched_email_is_about(browser: Browser, data: 
         assert store.why_never("parent:0042", "") == "they asked us to stop"
     bad = browser.post("/replies/2/place", {"token": "x", "organization": "parent:9999"})
     assert bad.status == 403
+
+
+def test_the_owner_clears_a_pile_of_ads_at_once(browser: Browser, data: Path) -> None:
+    ready(data, browser)
+    when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+    with open_store(data) as store:
+        for number in range(3):
+            store.save_reply(f"<{number}@x>", "", "ad@x.example", when, "Ad", "Buy", Kind.UNSORTED)
+        store.save_reply("<r@x>", DRAFT.key, "robin@x.example", when, "Hi", "Hi", Kind.UNSORTED)
+    assert browser.submit("/replies", "/replies/aside").status == 400, "none was ticked"
+    browser.submit("/replies", "/replies/aside", reply_1="on", reply_3="on", reply_4="on")
+    with open_store(data) as store:
+        assert [reply.id for reply in store.replies() if not reply.done] == [4, 2]
+
+
+def test_a_wrong_choice_can_be_corrected(browser: Browser, data: Path) -> None:
+    ready(data, browser)
+    browser.submit(PAGE, f"{PAGE}/sent")
+    replied(data, "We'd rather you left us alone")
+    browser.submit("/replies/1", "/replies/1/place", organization="nobody")
+    text = browser.get("/replies/1").text
+    assert "Write an answer" not in text, "there's nobody to answer"
+    browser.submit("/replies/1", "/replies/1/place", organization=DRAFT.key)
+    with open_store(data) as store:
+        assert store.has_answered(DRAFT.key)
+    browser.submit("/replies/1", "/replies/1", kind="asked us to stop", then="done")
+    assert "We've stopped writing to them because of this" in browser.get("/replies/1").text
+    browser.submit("/replies/1", "/replies/1", kind="something else", then="done")
+    with open_store(data) as store:
+        assert store.why_never(DRAFT.key, "") == ""
 
 
 def test_an_email_can_only_be_about_someone_we_wrote_to(browser: Browser, data: Path) -> None:

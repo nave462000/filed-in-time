@@ -153,7 +153,7 @@ class _Handler(BaseHTTPRequestHandler):
             return review_pages.page("Drafts", body, "Drafts", notice)
         if path == "/replies":
             names = {draft.key: draft.organization for draft in store.drafts()}
-            body = review_pages.reply_list(store.replies(), names)
+            body = review_pages.reply_list(store.replies(), names, self._token)
             return review_pages.page("Replies", body, "Replies", notice)
         if match := re.fullmatch(r"/replies/(\d{1,9})", path):
             reply = store.reply(int(match[1]))
@@ -223,6 +223,8 @@ class _Handler(BaseHTTPRequestHandler):
             )
             store.save_hand_check(match[1], check)
             return _Redirect("/research?done=saved")
+        if path == "/replies/aside":
+            return self._set_aside(store, form)
         if match := re.fullmatch(r"/replies/(\d{1,9})(/place)?", path):
             reply = store.reply(int(match[1]))
             if reply is None:
@@ -256,8 +258,19 @@ class _Handler(BaseHTTPRequestHandler):
         store.edit(draft.key, form["address"].strip(), Message(form["subject"].strip(), body))
         return _Redirect(f"{draft_path(draft)}?done=saved")
 
+    def _set_aside(self, store: Store, form: dict[str, str]) -> _Redirect:
+        """The ticked emails aren't about anyone we wrote to."""
+        numbers = [int(key[6:]) for key in form if re.fullmatch(r"reply_\d{1,9}", key)]
+        ticked = [reply for number in numbers if (reply := store.reply(number))]
+        unmatched = [reply for reply in ticked if not reply.organization and not reply.done]
+        if not unmatched:
+            raise _RefusedError(HTTPStatus.BAD_REQUEST, "Tick the ones to set aside first.")
+        for reply in unmatched:
+            replies.place(store, reply, "")
+        return _Redirect("/replies?done=saved")
+
     def _place_reply(self, store: Store, reply: SavedReply, form: dict[str, str]) -> _Redirect:
-        """Say who an email is about, if the program couldn't tell."""
+        """Say who an email is about, if the program couldn't tell or got it wrong."""
         organization = form["organization"]
         if organization == review_pages.NOBODY:
             replies.place(store, reply, "")
@@ -276,8 +289,8 @@ class _Handler(BaseHTTPRequestHandler):
         own_words = wants_answer and "needs_own_words" in form
         if wants_answer and not (texts or own_words):
             raise _RefusedError(HTTPStatus.BAD_REQUEST, "Choose at least one text for the answer.")
-        if wants_answer and not reply.from_address:
-            raise _RefusedError(HTTPStatus.BAD_REQUEST, "There's no email address to answer.")
+        if wants_answer and not (reply.from_address and reply.organization):
+            raise _RefusedError(HTTPStatus.BAD_REQUEST, "There's nobody to answer.")
         sender = messages.load_sender(self._data_dir)
         draft = replies.settle(store, reply, kind, texts, own_words, sender)
         if draft:
@@ -291,8 +304,7 @@ class _Handler(BaseHTTPRequestHandler):
         if length > _MAX_FORM_BYTES:
             raise _RefusedError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "That's too much text.")
         text = self.rfile.read(length).decode("utf-8")
-        fields = urllib.parse.parse_qsl(text, keep_blank_values=True)
-        form = _Form(fields)
+        form = _Form(urllib.parse.parse_qsl(text))
         if not hmac.compare_digest(form.get("token", "").encode(), self._token.encode()):
             raise _RefusedError(
                 HTTPStatus.FORBIDDEN,

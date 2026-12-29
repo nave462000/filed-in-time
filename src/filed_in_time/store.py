@@ -111,7 +111,7 @@ CREATE TABLE subjects (                 -- the groups each draft is about, as it
 CREATE TABLE standings (                -- where those groups stand in the newest IRS files
     ein        TEXT PRIMARY KEY,
     status     TEXT NOT NULL,
-    last_filed TEXT NOT NULL,           -- YYYY-MM
+    last_filed TEXT,                    -- YYYY-MM, or null if the files don't have the group
     as_of      TEXT NOT NULL,           -- the older of the two files' dates
     is_parent  INTEGER NOT NULL,
     files      TEXT NOT NULL            -- the dates of all the files this comes from
@@ -133,7 +133,9 @@ CREATE TABLE sends (                    -- every message that went out, or may h
 CREATE UNIQUE INDEX nothing_is_sent_twice ON sends (draft_key) WHERE state != 'refused';
 CREATE TRIGGER sends_are_never_deleted BEFORE DELETE ON sends
     BEGIN SELECT RAISE(ABORT, 'the record of a message can''t be deleted'); END;
-CREATE TRIGGER a_finished_send_never_changes BEFORE UPDATE ON sends WHEN OLD.state != 'started'
+-- Except that a copy in the mailbox can prove that a message did go out.
+CREATE TRIGGER a_finished_send_never_changes BEFORE UPDATE ON sends
+    WHEN NOT (OLD.state = 'started' OR (OLD.state = 'refused' AND NEW.state = 'sent'))
     BEGIN SELECT RAISE(ABORT, 'the record of a finished message can''t be changed'); END;
 
 CREATE TRIGGER what_was_sent_never_changes BEFORE UPDATE OF address, subject, body ON drafts
@@ -143,21 +145,21 @@ CREATE TRIGGER what_was_sent_is_never_deleted BEFORE DELETE ON drafts
     WHEN EXISTS (SELECT 1 FROM sends WHERE draft_key = OLD.key AND state != 'refused')
     BEGIN SELECT RAISE(ABORT, 'this has gone out, so its text is kept as it was'); END;
 
-CREATE TABLE do_not_contact (           -- for good
-    id           INTEGER PRIMARY KEY,
-    organization TEXT NOT NULL,
-    address      TEXT NOT NULL,         -- as messages.same_address writes it
-    reason       TEXT NOT NULL,
-    added_at     TEXT NOT NULL
+CREATE TABLE dead_addresses (           -- mail to these doesn't arrive
+    address  TEXT PRIMARY KEY,          -- as messages.same_address writes it
+    reason   TEXT NOT NULL,
+    added_at TEXT NOT NULL
 ) STRICT;
-CREATE TRIGGER do_not_contact_is_for_good BEFORE DELETE ON do_not_contact
-    BEGIN SELECT RAISE(ABORT, 'nobody is ever taken off this list'); END;
-CREATE TRIGGER do_not_contact_never_changes BEFORE UPDATE ON do_not_contact
+CREATE TRIGGER dead_addresses_stay_dead BEFORE DELETE ON dead_addresses
+    BEGIN SELECT RAISE(ABORT, 'no address is ever taken off this list'); END;
+CREATE TRIGGER dead_addresses_never_change BEFORE UPDATE ON dead_addresses
     BEGIN SELECT RAISE(ABORT, 'this list is only ever added to'); END;
 
+-- One that asks us to stop is itself what keeps us from writing again. There's no second list that
+-- could disagree with it.
 CREATE TABLE replies (
     id           INTEGER PRIMARY KEY,
-    message_id   TEXT NOT NULL UNIQUE,  -- the reply's own
+    message_id   TEXT NOT NULL,         -- the reply's own. Strangers choose these, so not unique
     organization TEXT NOT NULL,         -- blank until someone says who it's about
     from_address TEXT NOT NULL,
     received_at  TEXT NOT NULL,
@@ -166,6 +168,15 @@ CREATE TABLE replies (
     kind         TEXT NOT NULL,
     summary      TEXT NOT NULL,
     done         INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX replies_by_message_id ON replies (message_id);
+
+CREATE TABLE folders (                  -- how far each folder of the mailbox has been read
+    mailbox   TEXT NOT NULL,
+    folder    TEXT NOT NULL,
+    numbering TEXT NOT NULL,            -- changes if the server starts to number emails anew
+    last_read INTEGER NOT NULL,
+    PRIMARY KEY (mailbox, folder)
 ) STRICT;
 
 -- Sorting replies costs money too, so a call no longer has to be about a group in the sample.
@@ -237,6 +248,9 @@ ANSWER = "answer:"
 """Starts the key of an answer, which goes on with the organization's key and the reply's number."""
 
 
+BY_HAND = "<by-hand."
+"""Starts the ID of anything the owner recorded because it didn't go or come by email."""
+
 MADE_UP = "@localhost>"
 """Ends an ID that we gave a message ourselves, because it had none that could be used."""
 
@@ -269,7 +283,8 @@ class Standing(NamedTuple):
     """What the newest IRS files say about a group."""
 
     status: str
-    last_filed: Month
+    last_filed: Month | None
+    """None if the files don't have the group."""
     as_of: dt.date
     is_parent: bool = False
     files: str = ""
@@ -330,6 +345,11 @@ class SavedReply(NamedTuple):
     kind: Kind
     summary: str
     done: bool
+
+    @property
+    def is_by_hand(self) -> bool:
+        """Whether the owner noted it down, because it didn't come by email."""
+        return self.message_id.startswith(BY_HAND)
 
 
 class Draft(NamedTuple):
@@ -431,6 +451,7 @@ def open_store(data_dir: Path) -> Iterator[Store]:
     # Every change saves itself, so nothing keeps the file locked while a command waits.
     connection = sqlite3.connect(path, timeout=30, isolation_level=None)
     connection.row_factory = sqlite3.Row
+    connection.create_function("same_address", 1, messages.same_address, deterministic=True)
     try:
         connection.execute("PRAGMA foreign_keys = ON")
         (version,) = connection.execute("PRAGMA user_version").fetchone()
@@ -664,8 +685,21 @@ class Store:
         return added.rowcount > 0
 
     def finish_send(self, message_id: str, state: str, note: str = "") -> None:
+        """Say how a message that was started ended. Once that's known, this changes nothing."""
         self._connection.execute(
-            "UPDATE sends SET state = ?, note = ? WHERE message_id = ?", (state, note, message_id)
+            "UPDATE sends SET state = ?, note = ? WHERE message_id = ? AND state = 'started'",
+            (state, note, message_id),
+        )
+
+    def found_copy(self, message_id: str) -> None:
+        """A copy of a message is in the mailbox, so it went out, whatever we thought before.
+
+        Changes nothing if the same draft was sent again since. That one is on record already.
+        """
+        self._connection.execute(
+            "UPDATE OR IGNORE sends SET state = 'sent', note = 'found in the mailbox' "
+            "WHERE message_id = ? AND state != 'sent'",
+            (message_id,),
         )
 
     def sends(self) -> list[Sent]:
@@ -692,32 +726,26 @@ class Store:
         query = "SELECT 1 FROM sends WHERE draft_key = ? AND state = 'refused' LIMIT 1"
         return any(self._connection.execute(query, (draft_key,)))
 
-    def stop(self, organization: str, person: str) -> None:
-        """Someone there asked us to stop. Leave alone the organization and whoever asked.
-
-        That goes for every address we've used for it as well, because the same address can serve
-        another organization.
-        """
-        used = [send.address for send in self.sends() if send.organization == organization]
-        for address in {person, *used}:
-            self.never_contact(organization, address, "they asked us to stop")
-
-    def never_contact(self, organization: str, address: str, reason: str) -> None:
-        """Leave an organization, an address or both alone, for good."""
-        entry = (organization, messages.same_address(address), reason)
+    def give_up_on(self, address: str, reason: str) -> None:
+        """Never try an address again, because mail to it doesn't arrive."""
         self._connection.execute(
-            "INSERT INTO do_not_contact (organization, address, reason, added_at) "
-            "SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM do_not_contact "
-            "WHERE organization = ?1 AND address = ?2 AND reason = ?3)",
-            (*entry, _now()),
+            "INSERT OR IGNORE INTO dead_addresses (address, reason, added_at) VALUES (?, ?, ?)",
+            (messages.same_address(address), reason, _now()),
         )
 
     def why_never(self, organization: str, address: str) -> str:
-        """Why this organization or address must be left alone. Blank if it needn't be."""
+        """Why this organization or address must be left alone. Blank if it needn't be.
+
+        A request to stop covers the organization, whoever asked, and every address we've used for
+        that organization, because the same address can serve another one.
+        """
         row = self._connection.execute(
-            "SELECT reason FROM do_not_contact WHERE (organization != '' AND organization = ?) "
-            "OR (address != '' AND address = ?) LIMIT 1",
-            (organization, messages.same_address(address)),
+            "SELECT 'they asked us to stop' AS reason FROM replies WHERE kind = ?1 AND ("
+            "(organization != '' AND organization = ?2) "
+            "OR (from_address != '' AND from_address = ?3) "
+            "OR organization IN (SELECT organization FROM sends WHERE same_address(address) = ?3)) "
+            "UNION ALL SELECT reason FROM dead_addresses WHERE address = ?3 LIMIT 1",
+            (Kind.STOP, organization, messages.same_address(address)),
         ).fetchone()
         return row["reason"] if row else ""
 
@@ -736,7 +764,7 @@ class Store:
                     (
                         ein,
                         standing.status,
-                        str(standing.last_filed),
+                        str(standing.last_filed) if standing.last_filed else None,
                         standing.as_of.isoformat(),
                         standing.is_parent,
                         standing.files,
@@ -759,7 +787,7 @@ class Store:
         return {
             row["ein"]: Standing(
                 row["status"],
-                _month(row["last_filed"]),
+                _month(row["last_filed"]) if row["last_filed"] else None,
                 dt.date.fromisoformat(row["as_of"]),
                 bool(row["is_parent"]),
                 row["files"],
@@ -780,10 +808,16 @@ class Store:
         kind: Kind,
         done: bool = False,
     ) -> bool:
-        """Keep a reply. Returns whether it's new."""
+        """Keep a reply. Returns whether it's new.
+
+        The same Message-ID isn't enough to call it a repeat. Some mail programs use one twice, and
+        the second email could be a request to stop.
+        """
         saved = self._connection.execute(
-            "INSERT OR IGNORE INTO replies (message_id, organization, from_address, received_at, "
-            "subject, body, kind, summary, done) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?)",
+            "INSERT INTO replies (message_id, organization, from_address, received_at, "
+            "subject, body, kind, summary, done) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, '', ?8 "
+            "WHERE NOT EXISTS (SELECT 1 FROM replies WHERE message_id = ?1 "
+            "AND from_address = ?3 AND subject = ?5 AND body = ?6)",
             (
                 message_id,
                 organization,
@@ -797,17 +831,24 @@ class Store:
         )
         return saved.rowcount > 0
 
-    def sort_reply(self, number: int, kind: Kind, summary: str = "") -> None:
-        """Say what a reply is. A blank summary leaves the one it has."""
-        self._connection.execute(
-            "UPDATE replies SET kind = ?, summary = iif(? = '', summary, ?) WHERE id = ?",
-            (kind, summary, summary, number),
-        )
+    def sort_reply(self, reply: SavedReply, kind: Kind, summary: str = "") -> bool:
+        """Say what a reply is. A blank summary leaves the one it has.
 
-    def place_reply(self, number: int, organization: str) -> None:
-        """Say which organization a reply is about."""
+        Returns False, and changes nothing, if someone has said something else since `reply` was
+        loaded. It may have turned out to be a request to stop.
+        """
+        changed = self._connection.execute(
+            "UPDATE replies SET kind = ?1, summary = iif(?2 = '', summary, ?2) "
+            "WHERE id = ?3 AND kind = ?4",
+            (kind, summary, reply.id, reply.kind),
+        )
+        return changed.rowcount > 0
+
+    def place_reply(self, number: int, organization: str, done: bool) -> None:
+        """Say which organization a reply is about, and whether that's all there was to do."""
         self._connection.execute(
-            "UPDATE replies SET organization = ? WHERE id = ?", (organization, number)
+            "UPDATE replies SET organization = ?, done = ? WHERE id = ?",
+            (organization, done, number),
         )
 
     def unplaced(self) -> int:
@@ -839,6 +880,21 @@ class Store:
                 "AND NOT (kind = ? AND done) LIMIT 1",
                 (organization, Kind.BOUNCED, Kind.AUTOMATIC),
             )
+        )
+
+    def read_to(self, mailbox: str) -> dict[str, tuple[str, int]]:
+        """How far each folder of a mailbox has been read: its numbering, and the last number."""
+        rows = self._connection.execute("SELECT * FROM folders WHERE mailbox = ?", (mailbox,))
+        return {row["folder"]: (row["numbering"], row["last_read"]) for row in rows}
+
+    def has_read(self, mailbox: str, folder: str, numbering: str, number: int) -> None:
+        """Remember that everything in a folder has been read, up to and including this email."""
+        self._connection.execute(
+            "INSERT INTO folders (mailbox, folder, numbering, last_read) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT DO UPDATE SET numbering = excluded.numbering, last_read = "
+            "iif(numbering = excluded.numbering, max(last_read, excluded.last_read), "
+            "excluded.last_read)",
+            (mailbox, folder, numbering, number),
         )
 
     # The test. trial.py holds its rules.

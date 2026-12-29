@@ -17,7 +17,7 @@ from test_mail import SENDER, SETTINGS
 from test_messages import write
 from test_store import DRAFT
 
-from filed_in_time import answers, replies
+from filed_in_time import answers, mail, replies
 from filed_in_time.answers import GAP
 from filed_in_time.mail import Arrived
 from filed_in_time.store import Kind, SavedReply, Store, open_store
@@ -82,7 +82,7 @@ def store(tmp_path: Path) -> Iterator[Store]:
 
 
 def collect(store: Store, *emails: bytes) -> dict[str, int]:
-    mailbox = [Arrived(f"INBOX {number}", raw) for number, raw in enumerate(emails, 1)]
+    mailbox = [Arrived("INBOX", "1", number, raw) for number, raw in enumerate(emails, 1)]
     return dict(replies.collect(store, mailbox, SETTINGS))
 
 
@@ -110,7 +110,7 @@ def test_reading_the_mailbox_again_adds_nothing(store: Store) -> None:
     assert len(store.replies()) == 1
     for _ in range(2):
         collect(store, bounce())
-    entries = store._connection.execute("SELECT count(*) FROM do_not_contact").fetchone()
+    entries = store._connection.execute("SELECT count(*) FROM dead_addresses").fetchone()
     assert tuple(entries) == (1,)
 
 
@@ -156,8 +156,75 @@ def test_keeps_mail_it_cannot_match_for_the_owner_to_look_at(store: Store) -> No
 
 
 def test_our_own_copies_are_not_replies(store: Store) -> None:
-    assert collect(store, email("Hello", From=SETTINGS.from_address)) == {}
+    """Some providers replace our Message-ID, and some the address we send from."""
+    us = SETTINGS.from_address
+    as_sent = email(OURS, From=us, Message_ID=SENT, In_Reply_To="")
+    other_id = email(OURS, From=us, Message_ID="<new@provider.example>", In_Reply_To="")
+    other_sender = email(OURS, From="pat@provider.example", Message_ID=SENT, In_Reply_To="")
+    assert collect(store, as_sent, other_id, other_sender) == {}
     assert store.replies() == []
+
+
+def twin(store: Store) -> str:
+    """A second group with the same name, so the same subject line."""
+    other = DRAFT._replace(key="parent:0043", address="other@library.example")
+    store.save([other])
+    store.start_send(other, "<9.filed-in-time@project.example>")
+    return other.key
+
+
+LOST_ID = {"In_Reply_To": "<replaced@provider.example>"}
+
+
+def test_groups_with_the_same_name_do_not_get_each_others_replies(store: Store) -> None:
+    other = twin(store)
+    raw = email("We've filed", From="other@library.example", **LOST_ID)
+    assert collect(store, raw) == {Kind.UNSORTED: 1}
+    assert only(store).organization == other
+    from_neither = email("Is this real?", Message_ID="<2@x.example>", **LOST_ID)
+    assert collect(store, from_neither) == {replies.NOT_MATCHED: 1}
+    quoted = email(f"Is it real?\n\n{QUOTED}", Message_ID="<3@x.example>", **LOST_ID)
+    assert collect(store, quoted) == {replies.NOT_MATCHED: 1}
+    assert Kind.STOP not in {reply.kind for reply in store.replies()}, "that was our own text"
+
+
+def test_when_the_subject_and_the_sender_disagree_the_owner_decides(store: Store) -> None:
+    other = DRAFT._replace(
+        key="parent:0043",
+        address="other@library.example",
+        message=DRAFT.message._replace(subject="Another subject"),
+    )
+    store.save([other])
+    store.start_send(other, "<9.filed-in-time@project.example>")
+    raw = email("Hello", From=other.address, **LOST_ID)
+    assert collect(store, raw) == {replies.NOT_MATCHED: 1}
+
+
+def test_goes_by_the_message_they_pressed_reply_on(store: Store) -> None:
+    other = twin(store)
+    raw = email("Hi", References=f"{SENT} <9.filed-in-time@project.example>")
+    raw = raw.replace(
+        f"In-Reply-To: {SENT}".encode(), b"In-Reply-To: <9.filed-in-time@project.example>"
+    )
+    collect(store, raw)
+    assert only(store).organization == other
+
+
+def test_a_mail_server_is_nobody_we_know(store: Store) -> None:
+    """All of a provider's failure notices come from one address."""
+    collect(store, bounce())
+    vague = email("It failed", From="mailer-daemon@mail.example", In_Reply_To="", Subject="Failure")
+    assert collect(store, vague) == {replies.NOT_MATCHED: 1}
+
+
+def test_an_email_set_aside_by_mistake_can_be_taken_back(store: Store) -> None:
+    raw = email("Leave us out of this", In_Reply_To="", Subject="Hi", From="b@board.example")
+    collect(store, raw)
+    replies.place(store, only(store), "")
+    assert not store.has_answered(DRAFT.key)
+    replies.place(store, only(store), DRAFT.key)
+    assert store.has_answered(DRAFT.key)
+    assert not only(store).done, "so it's back among the ones to read"
 
 
 # Requests to stop
@@ -178,6 +245,8 @@ def test_our_own_copies_are_not_replies(store: Store) -> None:
         "Quit emailing this address",
         "Hello, how can I unsubscribe from this? Robin",
         "We'd like to opt out of this, please.",
+        "Our board met and would like you to stop\ncontacting us about this. Thank you.",
+        "Our secretary retired in 2024, so please take us\noff your list.",
         f"stop\n\nOn Tue, Jan 5, 2027 at 9 AM Pat <hello@project.example>\nwrote:\n{QUOTED}",
         f"{QUOTED}\n\nstop",
         f"Stop\n\nFrom: Pat Example\nSent: Tuesday, January 5, 2027\nTo: Robin\n\n{OURS}",
@@ -187,7 +256,62 @@ def test_a_request_to_stop_takes_effect_at_once(store: Store, text: str) -> None
     assert collect(store, email(text)) == {Kind.STOP: 1}
     assert store.why_never(DRAFT.key, "anyone@else.example") == "they asked us to stop"
     assert store.why_never("parent:9999", "robin@chess.example"), "the person who asked, too"
-    assert only(store).done, "nothing left for the owner to do"
+
+
+def test_a_shared_address_that_hides_who_wrote_hides_no_request_to_stop(store: Store) -> None:
+    """A Google Group can put our own address in place of the sender's."""
+    group = f"'Robin' via Hello <{SETTINGS.from_address}>"
+    assert collect(store, email("Please stop writing to us.", From=group)) == {Kind.STOP: 1}
+    assert store.why_never(DRAFT.key, "") == "they asked us to stop"
+    assert only(store).from_address == "", "we don't know who it was"
+    new = {"In_Reply_To": "", "Subject": "Hello", "Message_ID": "<2@x.example>"}
+    assert collect(store, email("Stop", From=group, **new)) == {replies.NOT_MATCHED: 1}
+
+
+def test_a_second_email_with_the_same_id_is_read_too(store: Store) -> None:
+    collect(store, email("Thanks, got it"))
+    assert collect(store, email("Please stop")) == {Kind.STOP: 1}
+    assert store.why_never(DRAFT.key, "") == "they asked us to stop"
+
+
+@pytest.mark.parametrize(
+    ("text", "nothing_else"),
+    [
+        ("stop", True),
+        ("Unsubscribe, please.", True),
+        (f"STOP\n\n{QUOTED}", True),
+        ("", True),
+        ("Please stop writing to us. We closed in 2024.", False),
+        ("Which form do we need?\n\nRobin\n\nChess League, 1 Example Street\nUnsubscribe", False),
+        ("Which form is it?\n\nPlease do not email us Social Security numbers.", False),
+    ],
+)
+def test_the_owner_reads_every_request_to_stop_that_says_more(
+    store: Store, text: str, nothing_else: bool
+) -> None:
+    raw = email(text, Subject="stop") if not text else email(text)
+    assert collect(store, raw) == {Kind.STOP: 1}
+    assert store.why_never(DRAFT.key, "")
+    assert only(store).done is nothing_else
+
+
+def test_the_owner_can_correct_what_only_looks_like_a_request_to_stop(store: Store) -> None:
+    collect(store, email("Which form do we need?\n\nRobin\n\n--\nUnsubscribe"))
+    assert store.why_never(DRAFT.key, "") == "they asked us to stop", "to be on the safe side"
+    answer = replies.settle(store, only(store), Kind.QUESTION, ["how"], False, SENDER)
+    assert answer
+    assert store.why_never(DRAFT.key, answer.address) == ""
+    assert store.has_answered(DRAFT.key), "outreach is over either way"
+
+
+def test_claude_can_never_undo_a_request_to_stop(store: Store) -> None:
+    collect(store, email("What does it cost?"))
+    as_claude_saw_it = only(store)
+    replies.settle(store, as_claude_saw_it, Kind.STOP, [], False, SENDER)
+    late = replies.settle(store, as_claude_saw_it, Kind.QUESTION, ["cost"], False, SENDER)
+    assert late is None, "the owner was faster"
+    assert store.why_never(DRAFT.key, "") == "they asked us to stop"
+    assert not sort(store).requests, "and it isn't asked about one that's known"
 
 
 PARAGRAPHS = OURS.split("\n\n")
@@ -219,6 +343,50 @@ def test_a_request_to_stop_counts_in_either_version_of_an_email(store: Store) ->
     stub.add_alternative("<p>Please stop writing to us.</p>", subtype="html")
     assert collect(store, only_html, stub.as_bytes()) == {Kind.STOP: 2}
     assert "Please stop writing" in store.replies()[0].body + store.replies()[1].body
+
+    note_above_a_quote = EmailMessage()
+    note_above_a_quote["From"], note_above_a_quote["In-Reply-To"] = "a@b.example", SENT
+    note_above_a_quote.set_content(QUOTED)
+    note_above_a_quote.add_alternative(f"<p>Take us off the list.</p>{quote}", subtype="html")
+    assert collect(store, note_above_a_quote.as_bytes()) == {Kind.STOP: 1}
+
+
+PHOTO_FIRST = f"""From: Robin <robin@chess.example>
+Message-ID: <photo@chess.example>
+In-Reply-To: {SENT}
+Content-Type: multipart/mixed; boundary="b"
+
+--b
+Content-Type: text/plain
+
+Here's our sign.
+--b
+Content-Type: image/jpeg; name="sign.jpg"
+Content-Transfer-Encoding: base64
+
+{"aGVsbG8K" * 200_000}
+--b
+Content-Type: text/plain
+
+Please stop writing to us.
+--b--
+"""
+
+
+def test_reads_what_comes_after_a_photo(store: Store) -> None:
+    assert collect(store, PHOTO_FIRST.encode()) == {Kind.STOP: 1}
+    assert only(store).body == "Here's our sign.\n\nPlease stop writing to us."
+
+
+@pytest.mark.parametrize("limit", ["characters", "bytes"])
+def test_says_so_when_it_could_not_read_to_the_end(
+    store: Store, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    text = "Hi. " + "We are a small club. " * 20_000 if limit == "characters" else "Hi"
+    if limit == "bytes":
+        monkeypatch.setattr(mail, "MOST_BYTES", 100)
+    collect(store, email(text))
+    assert only(store).body.startswith("(This is only the start of a very long email.")
 
 
 def test_a_long_subject_does_not_hide_a_request_to_stop(store: Store) -> None:
@@ -325,6 +493,14 @@ def test_a_failed_delivery_retires_the_address_but_is_not_an_answer(store: Store
     assert not only(store).done, "the owner has to look at it"
 
 
+def test_a_failure_that_only_the_owner_can_match_retires_the_address(store: Store) -> None:
+    assert collect(store, bounce(address="forwarded@else.example")) == {replies.NOT_MATCHED: 1}
+    assert store.why_never("", "forwarded@else.example") == "mail to it came back"
+    replies.place(store, only(store), DRAFT.key)
+    assert store.why_never("", DRAFT.address) == "mail to it came back"
+    assert only(store).done
+
+
 def test_a_late_delivery_is_not_a_failed_one(store: Store) -> None:
     assert collect(store, bounce("delayed")) == {Kind.AUTOMATIC: 1}
     assert store.why_never("", DRAFT.address) == ""
@@ -391,12 +567,13 @@ def test_a_broken_email_does_not_hide_the_one_after_it(store: Store, raw: bytes)
         b"Subject: " + b"=?a?q?" * 20_000 + b"\n\nhi",
         b"\n\n" + b"\n" * 500_000,
         b"\n\n" + b"1.1." * 200_000,
+        b"\n\nstop" + b"." * 250_000 + b"x",
         b"\n\n" + b"From: x\n" * 100_000,
         b"\n\n" + b"On a day " * 100_000,
         b"Content-Type: text/html\n\n" + b"<a='" * 200_000,
         b"Content-Type: text/html\n\n" + b"<![CDATA[" * 100_000,
     ],
-    ids=["subject", "blank lines", "digits", "headers", "one long line", "html", "cdata"],
+    ids=["subject", "blank lines", "digits", "dots", "headers", "one long line", "html", "cdata"],
 )
 def test_an_email_made_to_be_slow_is_not(store: Store, raw: bytes) -> None:
     started = time.monotonic()

@@ -14,6 +14,7 @@ from fake_claude import ANSWER
 from made_up import DECEMBER_2023, MAY
 from test_outreach import PAT, run
 from test_research import TARGET
+from test_store import DRAFT, ask_to_stop
 
 from filed_in_time import outreach, sending, trial
 from filed_in_time.deadlines import Month
@@ -94,14 +95,17 @@ def test_leaves_out_groups_the_plan_does_not_cover(
 def test_leaves_out_groups_that_filed_were_written_to_or_said_stop(store: Store) -> None:
     add(store, 1, 2, 3, 4, 5)
     store.save_standings({"000000001": FILED, "000000002": STILL._replace(status=Status.CLOSED)})
-    store.never_contact("group:000000003", "", "they asked us to stop")
-    store.never_contact("", "c4@x.example", "mail to it came back")
+    ask_to_stop(store, "group:000000003")
+    store.give_up_on("c4@x.example", "mail to it came back")
     assert [finding.target.ein for finding in trial.eligible(store)] == ["000000005"]
     (draft,) = outreach.draft_groups(store.findings()[4:], PAT, store.standings())
     store.start_send(draft, "<1@x>")
     assert trial.eligible(store) == []
     add(store, 6, address="C5@x.example")
     assert trial.eligible(store) == [], "nor anyone at an address we've written to"
+    add(store, 7, address=DRAFT.address.upper())
+    store.save([DRAFT])
+    assert trial.eligible(store) == [], "or may write to about a parent organization"
 
 
 def test_leaves_out_parent_organizations(store: Store) -> None:
@@ -228,6 +232,16 @@ def test_nobody_in_the_april_half_hears_early_about_another_group(store: Store) 
     assert "hears from us on April 14, 2027" in why(store, draft, FEBRUARY)
 
 
+def test_nobody_in_the_april_half_hears_early_about_a_parent_organization(store: Store) -> None:
+    add(store, *range(1, 201))
+    trial.draw(store)
+    april = next(group for group in store.drawn() if group.half is Half.APRIL)
+    assert "hears from us on April 14, 2027" in why(
+        store, DRAFT._replace(address=april.address.upper()), FEBRUARY
+    )
+    assert why(store, DRAFT, dt.date(2027, 1, 5)) == "", "anyone else at a parent can hear at once"
+
+
 def test_a_group_outside_the_test_can_hear_once_the_split_is_made(store: Store) -> None:
     ready(store, Half.APRIL)
     add(store, 9)
@@ -252,6 +266,7 @@ def test_records_who_filed_in_each_half_by_either_form(store: Store) -> None:
         {f"{n:09d}": FILED for n in range(1, 20)}
         | {"000000020": longer_form, "000001001": FILED}
         | {"000001002": STILL._replace(status=Status.NOT_ACTIVE)}
+        | {"000001003": STILL._replace(status=Status.MISSING, last_filed=None)}
     )
     trial.record_result(store, RESULT_FROM, dt.date(2027, 4, 9))
     assert trial.compare(store) == (100, 20, 100, 1, dt.date(2027, 4, 9))
