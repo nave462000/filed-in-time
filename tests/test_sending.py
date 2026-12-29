@@ -310,13 +310,16 @@ def test_knows_who_is_due_a_reminder(store: Store) -> None:
     assert sending.due_a_reminder(store, dt.date.max) == {}
 
 
-def test_no_reminder_after_a_request_to_stop_or_an_earlier_reminder(store: Store) -> None:
+def test_no_reminder_after_a_stop_a_failed_delivery_or_a_reminder(store: Store) -> None:
     other = READY._replace(key="parent:0043", address="other@chess.example")
-    add(store, other)
-    for draft in (READY, other):
+    gone = READY._replace(key="parent:0044", address="gone@chess.example")
+    add(store, other, gone)
+    for draft in (READY, other, gone):
         store.start_send(draft, f"<{draft.key}@x>")
         store.finish_send(f"<{draft.key}@x>", "sent")
-    assert len(sending.due_a_reminder(store, dt.date.max)) == 2
+    assert len(sending.due_a_reminder(store, dt.date.max)) == 3
+    store.give_up_on(gone.address, "mail to it came back")
+    assert gone.key not in sending.due_a_reminder(store, dt.date.max)
     ask_to_stop(store, READY.key)
     store.start_send(other._replace(key=other.key + REMINDER), "<r@x>")
     assert sending.due_a_reminder(store, dt.date.max) == {}
