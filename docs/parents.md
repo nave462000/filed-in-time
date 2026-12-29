@@ -28,8 +28,8 @@ For each, we read the parent's own guidance for chapters and its latest Form 990
 - **They work in different ways, so they get different emails.** Four tell each chapter to file for
   itself. Two file for their chapters, so a chapter on the list is one the head office has stopped
   filing for. One files a group return. For three, we couldn't find out.
-- **Some chapters lapse in blocks.** At one parent, 37 of 40 chapters all last filed for 2023. At
-  two more, every chapter at risk is registered in one city. At a third, 27 of 40 are. In one case
+- **Some chapters lapse in blocks.** At one parent, 37 of 39 chapters all last filed for 2023. At
+  two more, every chapter at risk is registered in one city. At a fourth, 27 of 40 are. In one case
   the chapters that are up to date are all registered in the city where the current secretary
   works, and the ones at risk are all in another. It looks as if they were missed when the office
   changed hands.
