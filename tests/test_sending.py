@@ -122,10 +122,11 @@ def test_a_request_to_stop_counts_until_the_last_moment(store: Store) -> None:
     assert [email["To"] for email in outbox.emails] == [READY.address]
 
 
-def test_nothing_goes_out_while_sending_is_off(store: Store) -> None:
+@pytest.mark.parametrize("off", [False, None, "false", "true", 1])
+def test_nothing_goes_out_unless_sending_is_plainly_on(store: Store, off: object) -> None:
     outbox = Outbox()
     with pytest.raises(MailError, match="sending is off"):
-        send(store, outbox, enabled=False)
+        send(store, outbox, enabled=off)
     assert outbox.emails == []
 
 
