@@ -187,6 +187,30 @@ INSERT INTO every_call SELECT * FROM calls;
 DROP TABLE calls;
 ALTER TABLE every_call RENAME TO calls;
 """,
+    """
+CREATE TABLE draw (                     -- which half of the test each group is in
+    ein        TEXT PRIMARY KEY,
+    half       TEXT NOT NULL CHECK (half IN ('February', 'April')),
+    last_filed TEXT NOT NULL,           -- YYYY-MM
+    address    TEXT NOT NULL,           -- as messages.same_address writes it
+    drawn_at   TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER the_draw_never_changes BEFORE UPDATE ON draw
+    BEGIN SELECT RAISE(ABORT, 'the draw happens once'); END;
+CREATE TRIGGER the_draw_is_never_deleted BEFORE DELETE ON draw
+    BEGIN SELECT RAISE(ABORT, 'the draw happens once'); END;
+
+CREATE TABLE results (                  -- who had filed before the April half heard
+    ein         TEXT PRIMARY KEY REFERENCES draw (ein),
+    filed       INTEGER NOT NULL,
+    as_of       TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER the_result_never_changes BEFORE UPDATE ON results
+    BEGIN SELECT RAISE(ABORT, 'the result is recorded once'); END;
+CREATE TRIGGER the_result_is_never_deleted BEFORE DELETE ON results
+    BEGIN SELECT RAISE(ABORT, 'the result is recorded once'); END;
+""",
 )
 """The database layout, one step for each version. Opening an older file adds what it's missing."""
 
@@ -277,6 +301,32 @@ class Sent(NamedTuple):
     started_at: dt.datetime
     day: dt.date
     """The day it went out, on this computer's calendar."""
+
+
+class Half(StrEnum):
+    """When a group in the test hears from us."""
+
+    FEBRUARY = "February"
+    APRIL = "April"
+
+
+class Drawn(NamedTuple):
+    """A group in the test."""
+
+    ein: str
+    half: Half
+    last_filed: Month
+    """The last filing the IRS had from it on the day of the draw."""
+    address: str = ""
+    """Its contact, as messages.same_address writes it."""
+
+
+class Result(NamedTuple):
+    """Whether a group had filed by the time the test's result was recorded."""
+
+    ein: str
+    filed: bool
+    as_of: dt.date
 
 
 class SavedReply(NamedTuple):
@@ -876,13 +926,59 @@ class Store:
             (mailbox, folder, numbering, number),
         )
 
+    # The test. trial.py holds its rules.
+
+    def save_draw(self, drawn: Iterable[Drawn]) -> None:
+        with self._together():
+            self._connection.executemany(
+                "INSERT INTO draw (ein, half, last_filed, address, drawn_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                [(g.ein, g.half, str(g.last_filed), g.address, _now()) for g in drawn],
+            )
+
+    def drawn(self) -> list[Drawn]:
+        rows = self._connection.execute("SELECT * FROM draw ORDER BY ein")
+        return [
+            Drawn(row["ein"], Half(row["half"]), _month(row["last_filed"]), row["address"])
+            for row in rows
+        ]
+
+    def april_addresses(self) -> set[str]:
+        """Every address of the April half, as drawn and as the owner has corrected it since."""
+        rows = self._connection.execute(
+            "SELECT address FROM draw WHERE half = ?1 UNION SELECT drafts.address FROM drafts "
+            "JOIN draw ON drafts.key = 'group:' || draw.ein WHERE half = ?1",
+            (Half.APRIL,),
+        )
+        return {messages.same_address(row["address"]) for row in rows}
+
+    def save_results(self, results: Iterable[Result]) -> None:
+        with self._together():
+            self._connection.executemany(
+                "INSERT INTO results (ein, filed, as_of, recorded_at) VALUES (?, ?, ?, ?)",
+                [(r.ein, r.filed, r.as_of.isoformat(), _now()) for r in results],
+            )
+
+    def results(self) -> list[Result]:
+        rows = self._connection.execute("SELECT * FROM results ORDER BY ein")
+        return [
+            Result(row["ein"], bool(row["filed"]), dt.date.fromisoformat(row["as_of"]))
+            for row in rows
+        ]
+
     # Research
 
     def save_sample(self, targets: Iterable[Target]) -> None:
+        """Add groups to the sample, after the ones already in it."""
+        query = "SELECT coalesce(max(position), 0) AS last FROM sample"
+        last = self._connection.execute(query).fetchone()["last"]
         with self._together():
             self._connection.executemany(
                 "INSERT INTO sample (ein, position, target) VALUES (?, ?, ?)",
-                [(target.ein, i, target.to_json()) for i, target in enumerate(targets, 1)],
+                [
+                    (target.ein, position, target.to_json())
+                    for position, target in enumerate(targets, last + 1)
+                ],
             )
 
     def sample(self) -> list[Target]:

@@ -13,7 +13,7 @@ from email.errors import MessageError
 from pathlib import Path
 from typing import NamedTuple
 
-from filed_in_time import irs, mail, risk, sources
+from filed_in_time import irs, mail, risk, sources, trial
 from filed_in_time.mail import Mailer, RefusedError, Settings
 from filed_in_time.messages import UNKNOWN_SENDER, Sender, long_date, same_address
 from filed_in_time.store import (
@@ -118,8 +118,7 @@ def reasons_to_wait(
     if draft.due <= today:
         reasons.append(f"Its first deadline has passed. {_WRITE_AGAIN}")
     reasons += _out_of_date(draft, store, today, newest)
-    if draft.organization_key.startswith("group:"):
-        reasons.append("Messages to single groups wait for the test plan.")
+    reasons += trial.reasons_to_wait(draft, store, today)
     if problem := too_many_bounces(store):
         reasons.append(problem)
     return reasons
@@ -154,6 +153,8 @@ def _out_of_date(draft: Draft, store: Store, today: dt.date, newest: dt.date | N
     if newest is None or today - newest > OLDEST_FILES:
         age = f"The IRS files here are from {long_date(newest)}" if newest else "No IRS files here"
         return [f"{age}, so someone may have filed since. Run: filed-in-time fetch"]
+    if newest - draft.as_of > OLDEST_FILES:
+        return [f"It gives IRS files from {long_date(draft.as_of)}, too long ago. {_WRITE_AGAIN}"]
     if not draft.subjects:
         return [f"It doesn't record which groups it's about. {_WRITE_AGAIN}"]
     changed = store.out_of_date(draft.key, newest)

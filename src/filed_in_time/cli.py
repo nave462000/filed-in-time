@@ -17,6 +17,7 @@ from filed_in_time import (
     mail,
     messages,
     outreach,
+    pace,
     parents,
     replies,
     report,
@@ -26,6 +27,7 @@ from filed_in_time import (
     snapshot,
     sources,
     survey,
+    trial,
 )
 from filed_in_time.deadlines import loss_deadline
 from filed_in_time.store import Draft, Store, StoreError, open_store
@@ -41,6 +43,7 @@ _EXPECTED = (
     survey.BudgetError,
     StoreError,
     mail.MailError,
+    trial.PlanError,
 )
 
 
@@ -99,7 +102,12 @@ def _parser() -> argparse.ArgumentParser:
         "draw from groups with this deadline",
     )
     study.add_argument("--state", default="CA", help="draw from this state (default: CA)")
-    study.add_argument("--sample", type=int, default=100, help="how many to draw (default: 100)")
+    study.add_argument(
+        "--sample",
+        type=int,
+        default=100,
+        help="how many to draw in all. A bigger number adds to the ones drawn (default: 100)",
+    )
     study.add_argument("--seed", type=int, default=2027, help="for the draw (default: 2027)")
     study.add_argument("--limit", type=int, help="research only this many of them for now")
     study.add_argument(
@@ -141,6 +149,28 @@ def _parser() -> argparse.ArgumentParser:
     )
     inbox.add_argument("--totals", action="store_true", help="only print totals. Names no one")
     inbox.set_defaults(run=_replies)
+
+    test = commands.add_parser(
+        "measure", help="test whether the messages help, as docs/test-plan.md sets out"
+    )
+    step = test.add_mutually_exclusive_group()
+    step.add_argument(
+        "--draw", action="store_true", help="split the groups in two at random. Works once"
+    )
+    step.add_argument(
+        "--result",
+        action="store_true",
+        help=f"record who has filed, once, and print the result. From {trial.RESULT_FROM}",
+    )
+    test.set_defaults(run=_measure)
+
+    speed = commands.add_parser(
+        "pace", help="print how soon earlier years' groups filed without help. Names no one"
+    )
+    speed.add_argument(
+        "--years", type=int, nargs="+", default=[2025, 2026], help="(default: 2025 2026)"
+    )
+    speed.set_defaults(run=_pace)
     return parser
 
 
@@ -248,10 +278,13 @@ def _research(args: argparse.Namespace) -> None:
         if args.totals:
             print(survey.totals_to_markdown(store), end="")
             return
-        if not store.sample():
+        drawn = {target.ein for target in store.sample()}
+        if len(drawn) < args.sample:
             targets = research.find_targets(args.data_dir, args.today, args.due, args.state)
-            store.save_sample(research.draw(targets, args.sample, args.seed))
-            print(f"Drew {len(store.sample())} of {len(targets):,} groups, with seed {args.seed}.")
+            others = [target for target in targets if target.ein not in drawn]
+            more = research.draw(others, args.sample - len(drawn), args.seed)
+            store.save_sample(more)
+            print(f"Drew {len(more)} of {len(others):,} groups, with seed {args.seed}.")
         targets = store.sample()[: args.limit]
         with _claude() as client:
             survey.run(client, store, targets, args.today, args.budget)
@@ -319,6 +352,27 @@ def _read_mailbox(store: Store, settings: mail.Settings, password: str) -> None:
     print(_counted("new", counts))
     if unplaced := store.unplaced():
         print(f"Nothing goes out until you've said who these are about: {unplaced}")
+
+
+def _measure(args: argparse.Namespace) -> None:
+    today = _today()
+    with open_store(args.data_dir) as store:
+        if args.result and not store.results():
+            newest = sending.refresh_standings(args.data_dir, store)
+            trial.record_result(store, today, newest)
+        if args.result:
+            print(trial.to_markdown(trial.compare(store)), end="")
+            return
+        if not store.drawn():
+            sending.refresh_standings(args.data_dir, store)
+        if args.draw:
+            trial.draw(store)
+        print(trial.status_text(store, today), end="")
+
+
+def _pace(args: argparse.Namespace) -> None:
+    print("Reading seven monthly lists for each year, 400 MB each.", file=sys.stderr, flush=True)
+    print(pace.to_markdown([pace.measure(year) for year in args.years]), end="")
 
 
 def _counted(what: str, counts: Mapping[str, int]) -> str:

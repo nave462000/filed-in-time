@@ -97,6 +97,27 @@ def test_gives_up_at_once_when_the_file_is_gone(website: Website, tmp_path: Path
     assert website.requests == 1
 
 
+def test_reads_a_file_straight_from_the_web(website: Website) -> None:
+    website.body = b"EIN,NAME\n1,CAF\xc9\n"
+    with sources.stream(website.source) as lines:
+        assert list(lines) == ["EIN,NAME\n", "1,CAFÉ\n"]
+
+
+def test_a_stream_that_breaks_off_is_not_mistaken_for_a_whole_file(website: Website) -> None:
+    website.missing_bytes = 100
+    with (
+        pytest.raises(sources.DownloadError, match="100 bytes early"),
+        sources.stream(website.source) as lines,
+    ):
+        list(lines)
+
+
+def test_a_stream_that_cannot_open_says_why(website: Website) -> None:
+    website.failures = [404]
+    with pytest.raises(sources.DownloadError, match="404"), sources.stream(website.source):
+        pass
+
+
 def test_every_real_source_uses_https() -> None:
     assert all(source.url.startswith("https://") for source in sources.ALL)
     assert len({source.name for source in sources.ALL}) == len(sources.ALL)

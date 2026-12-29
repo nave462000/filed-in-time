@@ -174,6 +174,29 @@ def test_drawing_a_sample_costs_nothing_and_is_kept(
         assert store.spent() == 0
 
 
+def test_a_bigger_sample_adds_to_the_one_already_drawn(
+    data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_irs_files(
+        data,
+        now=[chapter(number) for number in range(1, 21)],
+        last_filed=dict.fromkeys(range(1, 21), Month(2023, 12)),
+    )
+
+    def sample(size: int) -> list[str]:
+        run(data, "research", "--today", "2026-12-29", "--sample", str(size), "--limit", "0")
+        with open_store(data) as store:
+            return [target.ein for target in store.sample()]
+
+    first = sample(5)
+    assert len(first) == 5
+    more = sample(12)
+    assert more[:5] == first, "in the order they were drawn"
+    assert len(set(more)) == 12
+    assert "Drew 7 of 15 groups" in capsys.readouterr().out
+    assert sample(5) == more, "and asking for fewer changes nothing"
+
+
 FOUND = Finding(
     TARGET,
     ANSWER,

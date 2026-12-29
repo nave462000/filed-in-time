@@ -119,6 +119,11 @@ def is_usable(answer: dict[str, Any]) -> bool:
     )
 
 
+def can_be_written_to(answer: dict[str, Any]) -> bool:
+    """Whether the contact is usable and takes a written message."""
+    return is_usable(answer) and answer["contact"]["kind"] in ("email", "web form")
+
+
 def totals_to_markdown(store: Store) -> str:
     """What the research found, with no group named."""
     findings = store.findings()

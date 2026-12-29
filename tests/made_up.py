@@ -55,10 +55,10 @@ def write_irs_files(
     published: tuple[str, str] = ("2026-12-07", "2026-12-24"),
 ) -> Path:
     """Write today's list, the e-Postcards, last January's list and the revocations."""
-    _write_list(data_dir, sources.ACTIVE_LIST[0], published[0], now)
+    write_list(data_dir, sources.ACTIVE_LIST[0], published[0], now)
     for region in sources.ACTIVE_LIST[1:]:
-        _write_list(data_dir, region, published[0], ())
-    _write_list(data_dir, sources.ACTIVE_LIST_JANUARY_2026, "2026-01-01", then)
+        write_list(data_dir, region, published[0], ())
+    write_list(data_dir, sources.ACTIVE_LIST_JANUARY_2026, "2026-01-01", then)
     _write_zip(
         data_dir,
         sources.EPOSTCARDS,
@@ -99,11 +99,13 @@ def _write_zip(data_dir: Path, source: Source, published: str, rows: list[str]) 
     zipped(_target(data_dir, source, published), "\n".join(rows))
 
 
-def _write_list(data_dir: Path, source: Source, published: str, groups: Sequence[Group]) -> None:
+def write_list(data_dir: Path, source: Source, published: str, groups: Sequence[Group]) -> Path:
+    path = _target(data_dir, source, published)
+
     def month(value: Month | None) -> str:
         return f"{value.year}{value.month:02d}" if value else ""
 
-    with _target(data_dir, source, published).open("w", newline="") as file:
+    with path.open("w", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(
             [
@@ -127,3 +129,4 @@ def _write_list(data_dir: Path, source: Source, published: str, groups: Sequence
                     g.filing_code, month(g.last_return), f"{g.recognized or 0}01", g.category,
                 )
             )  # fmt: skip
+    return path

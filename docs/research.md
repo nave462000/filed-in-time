@@ -83,5 +83,10 @@ filed-in-time research --totals
 ```
 
 The last command prints totals that name no one. Everything else stays in the private database.
+
+[The test of whether messages help](test-plan.md) needs at least 200 groups whose contact someone
+has checked by hand, so it needs far more than 100 researched. A bigger `--sample` adds random groups
+to the ones already drawn.
+
 Anthropic keeps requests to this model for 30 days. If a safety check declines a request, another
 Claude model answers it.

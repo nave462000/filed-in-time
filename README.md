@@ -53,6 +53,10 @@ So about one in five sorts it out without help. That's the number a message has 
 ever reach 100%, because many of these groups have closed. The files can't say which, so looking
 for a sign of life is part of the research step.
 
+Many of them wait until the deadline is close. By April, [only 7% to 8% of single
+groups](results/2026-12-29-pace.md) have filed, so that's what [our test](docs/test-plan.md)
+compares against.
+
 **Parent organizations are the place to start.** Chapters of a larger organization filed on their
 own 32% of the time, against 18% for independent groups, and one email to a head office can reach
 many of them. Ten of the 518 parents with a chapter at risk account for 42% of the losses to expect
@@ -75,7 +79,7 @@ status in 2023, 19% have had it restored.
 | 3. Research | Looks for a current public contact for each group, with a source for every claim | Built, not yet run |
 | 4. Review | Shows the owner each draft beside its evidence, to approve, edit or reject | Done |
 | 5. Send | Sends approved messages only, reads the replies and drafts answers | Built, off by default |
-| 6. Measure | Compares filing rates between groups told in February and groups told in April | |
+| 6. Measure | Compares filing rates between groups told in February and groups told in April | Built, and [the plan](docs/test-plan.md) is fixed. Nothing measured yet |
 
 Planned after that: [charities California bars from
 fundraising](docs/milestones/california-list.md) and [money states are holding for
@@ -101,7 +105,8 @@ filed-in-time fetch
 filed-in-time report
 ```
 
-[Looking for contacts](docs/research.md) also needs a Claude API account. Nothing else does.
+[Looking for contacts](docs/research.md) also needs a Claude API account, and
+[sending](docs/sending.md) needs a mailbox.
 
 The report takes under a minute. Your totals will differ a little from the ones above, because the
 IRS updates its files every month.
@@ -129,8 +134,10 @@ uv sync && uv run ruff check . && uv run ruff format --check . && uv run mypy &&
 ```
 
 The tests run on [made-up files](tests/fixtures) in the IRS's exact layout, so they need no
-download. [One of them](tests/test_public_repository.py) checks that no real EIN, contact detail,
-data file or secret has been committed. Run it before you push: this repository is public.
+download. To see how it all fits together, read [a whole season in
+miniature](tests/test_season.py). [Another test](tests/test_public_repository.py) checks that no
+real EIN, contact detail, data file or secret has been committed. Run it before you push: this
+repository is public.
 
 | Path | What's there |
 |---|---|
@@ -150,6 +157,8 @@ data file or secret has been committed. Run it before you push: this repository 
 | [`review.py`](src/filed_in_time/review.py), [`review_pages.py`](src/filed_in_time/review_pages.py) | The page where the owner decides |
 | [`sending.py`](src/filed_in_time/sending.py), [`mail.py`](src/filed_in_time/mail.py) | When a message may go out, and the mail connection |
 | [`replies.py`](src/filed_in_time/replies.py), [`answers.py`](src/filed_in_time/answers.py) | Sorts what comes back, and puts answers together from reviewed texts |
+| [`trial.py`](src/filed_in_time/trial.py) | The test plan as code: who hears when, and the result |
+| [`pace.py`](src/filed_in_time/pace.py) | How soon earlier years' groups filed without help |
 
 ## License
 

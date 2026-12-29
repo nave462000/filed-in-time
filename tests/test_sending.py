@@ -316,15 +316,17 @@ def test_too_late_is_too_late(store: Store) -> None:
     assert "deadline has passed" in why(store, today=MAY)
 
 
-def test_single_groups_wait_for_the_test_plan(store: Store) -> None:
-    single = READY._replace(key="group:000000001", subjects=(ONE,))
-    add(store, single)
-    assert "wait for the test plan" in why(store, single)
+def test_a_message_must_not_give_old_facts(store: Store) -> None:
+    newest = NEWEST + dt.timedelta(days=46)
+    store.save_standings({ein: STILL._replace(as_of=newest) for ein in (ONE.ein, TWO.ein)})
+    assert "It gives IRS files from December 7, 2026" in why(store, READY, newest, newest)
 
 
 def test_one_reminder_after_three_weeks_and_no_more(store: Store) -> None:
+    later = dt.date(2027, 1, 11)
+    fresh_text = READY.message.body.replace("December 7, 2026", "January 11, 2027")
     reminder = READY._replace(
-        key=READY.key + REMINDER, message=READY.message._replace(subject="Reminder")
+        key=READY.key + REMINDER, message=Message("Reminder", fresh_text), as_of=later
     )
     add(store, reminder)
     assert "first message hasn't gone out" in why(store, reminder)
