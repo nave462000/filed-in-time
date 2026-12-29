@@ -161,7 +161,8 @@ def test_our_own_copies_are_not_replies(store: Store) -> None:
     as_sent = email(OURS, From=us, Message_ID=SENT, In_Reply_To="")
     other_id = email(OURS, From=us, Message_ID="<new@provider.example>", In_Reply_To="")
     other_sender = email(OURS, From="pat@provider.example", Message_ID=SENT, In_Reply_To="")
-    assert collect(store, as_sent, other_id, other_sender) == {}
+    with_a_footer = email(f"{OURS}\nSent with ExampleMail", From=us, Message_ID=SENT)
+    assert collect(store, as_sent, other_id, other_sender, with_a_footer) == {}
     assert store.replies() == []
     assert collect(store, email(OURS)) == {Kind.UNSORTED: 1}, "someone sent it back without a word"
 
@@ -184,7 +185,8 @@ def test_groups_with_the_same_name_do_not_get_each_others_replies(store: Store) 
     assert only(store).organization == other
     from_neither = email("Is this real?", Message_ID="<2@x.example>", **LOST_ID)
     assert collect(store, from_neither) == {replies.NOT_MATCHED: 1}
-    quoted = email(f"Is it real?\n\n{QUOTED}", Message_ID="<3@x.example>", **LOST_ID)
+    narrow = QUOTED.replace('"stop"', '\n> "stop"\n>')
+    quoted = email(f"Is it real?\n\n{narrow}", Message_ID="<3@x.example>", **LOST_ID)
     assert collect(store, quoted) == {replies.NOT_MATCHED: 1}
     assert Kind.STOP not in {reply.kind for reply in store.replies()}, "that was our own text"
 
@@ -203,10 +205,8 @@ def test_when_the_subject_and_the_sender_disagree_the_owner_decides(store: Store
 
 def test_goes_by_the_message_they_pressed_reply_on(store: Store) -> None:
     other = twin(store)
-    raw = email("Hi", References=f"{SENT} <9.filed-in-time@project.example>")
-    raw = raw.replace(
-        f"In-Reply-To: {SENT}".encode(), b"In-Reply-To: <9.filed-in-time@project.example>"
-    )
+    second = "<9.filed-in-time@project.example>"
+    raw = f"References: {SENT} {second}\n".encode() + email("Hi", In_Reply_To=second)
     collect(store, raw)
     assert only(store).organization == other
 
@@ -379,14 +379,21 @@ def test_reads_what_comes_after_a_photo(store: Store) -> None:
     assert only(store).body == "Here's our sign.\n\nPlease stop writing to us."
 
 
-@pytest.mark.parametrize("limit", ["characters", "bytes"])
-def test_says_so_when_it_could_not_read_to_the_end(
-    store: Store, monkeypatch: pytest.MonkeyPatch, limit: str
+@pytest.mark.parametrize(
+    "raw",
+    [
+        email("We are a small club. " * 6_000),
+        email("We are a small club. " * 20_000),
+        email(html="<p>Hi</p>" + "<b></b>" * 50_000 + "<p>Please stop</p>"),
+        PHOTO_FIRST.encode(),
+    ],
+    ids=["more than is kept", "more than is read", "more markup than is read", "a big photo"],
+)
+def test_says_so_when_there_is_more(
+    store: Store, monkeypatch: pytest.MonkeyPatch, raw: bytes
 ) -> None:
-    text = "Hi. " + "We are a small club. " * 20_000 if limit == "characters" else "Hi"
-    if limit == "bytes":
-        monkeypatch.setattr(mail, "MOST_BYTES", 100)
-    collect(store, email(text))
+    monkeypatch.setattr(mail, "MOST_BYTES", 1_000_000)
+    collect(store, raw)
     assert only(store).body.startswith("(This is only the start of a very long email.")
 
 
