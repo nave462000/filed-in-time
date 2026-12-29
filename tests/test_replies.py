@@ -163,6 +163,7 @@ def test_our_own_copies_are_not_replies(store: Store) -> None:
     other_sender = email(OURS, From="pat@provider.example", Message_ID=SENT, In_Reply_To="")
     assert collect(store, as_sent, other_id, other_sender) == {}
     assert store.replies() == []
+    assert collect(store, email(OURS)) == {Kind.UNSORTED: 1}, "someone sent it back without a word"
 
 
 def twin(store: Store) -> str:

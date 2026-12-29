@@ -219,6 +219,13 @@ def test_someone_who_rang_has_no_address_and_blocks_no_one_else(store: Store) ->
     assert store.why_never("", "b@x.example") == ""
 
 
+def test_remembers_how_far_each_folder_was_read(store: Store) -> None:
+    for folder, numbering, number in (("a", "1", 5), ("a", "1", 3), ("b", "1", 9), ("b", "2", 4)):
+        store.has_read("us at x.example", folder, numbering, number)
+    store.has_read("us at y.example", "a", "1", 7)
+    assert store.read_to("us at x.example") == {"a": ("1", 5), "b": ("2", 4)}
+
+
 def test_two_spellings_of_a_web_address_are_one(store: Store) -> None:
     store.give_up_on("https://www.Chess.example/contact/", "it's gone")
     assert store.why_never("", "http://chess.example/contact#form")
