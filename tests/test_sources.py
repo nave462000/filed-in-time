@@ -47,7 +47,7 @@ def website(monkeypatch: pytest.MonkeyPatch) -> Iterator[Website]:
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     monkeypatch.setattr("filed_in_time.sources.time.sleep", lambda seconds: None)
     site = Website()
-    thread = threading.Thread(target=site.server.serve_forever, daemon=True)
+    thread = threading.Thread(target=site.server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     yield site
     site.server.shutdown()

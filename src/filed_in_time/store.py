@@ -677,21 +677,23 @@ class Store:
         return {row["ein"] for row in rows}
 
     def save_standings(self, standings: dict[str, Standing]) -> None:
-        self._connection.executemany(
-            "INSERT OR REPLACE INTO standings (ein, status, last_filed, as_of, is_parent, files) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            [
-                (
-                    ein,
-                    standing.status,
-                    str(standing.last_filed),
-                    standing.as_of.isoformat(),
-                    standing.is_parent,
-                    standing.files,
-                )
-                for ein, standing in standings.items()
-            ],
-        )
+        with self._together():
+            self._connection.executemany(
+                "INSERT OR REPLACE INTO standings "
+                "(ein, status, last_filed, as_of, is_parent, files) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        ein,
+                        standing.status,
+                        str(standing.last_filed),
+                        standing.as_of.isoformat(),
+                        standing.is_parent,
+                        standing.files,
+                    )
+                    for ein, standing in standings.items()
+                ],
+            )
 
     def out_of_date(self, draft_key: str, newest: dt.date) -> int:
         """How many groups in a draft no longer stand the way it says, going by the newest files."""
@@ -792,10 +794,11 @@ class Store:
     # Research
 
     def save_sample(self, targets: Iterable[Target]) -> None:
-        self._connection.executemany(
-            "INSERT INTO sample (ein, position, target) VALUES (?, ?, ?)",
-            [(target.ein, i, target.to_json()) for i, target in enumerate(targets, 1)],
-        )
+        with self._together():
+            self._connection.executemany(
+                "INSERT INTO sample (ein, position, target) VALUES (?, ?, ?)",
+                [(target.ein, i, target.to_json()) for i, target in enumerate(targets, 1)],
+            )
 
     def sample(self) -> list[Target]:
         rows = self._connection.execute("SELECT target FROM sample ORDER BY position")

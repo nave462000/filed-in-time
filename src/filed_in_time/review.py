@@ -10,6 +10,7 @@ import datetime as dt
 import hmac
 import re
 import secrets
+import traceback
 import urllib.parse
 from collections.abc import Callable
 from http import HTTPStatus
@@ -114,6 +115,12 @@ class _Handler(BaseHTTPRequestHandler):
         except ApprovalError as error:
             body = review_pages.error("Not approved", str(error))
             self._send_page(HTTPStatus.CONFLICT, "Not approved", body)
+        except Exception as error:
+            # Whoever pressed a button has to know that it didn't work.
+            traceback.print_exc()
+            title = "Something went wrong"
+            body = review_pages.error(title, f"This may not have been saved. {error!r}")
+            self._send_page(HTTPStatus.INTERNAL_SERVER_ERROR, title, body)
         else:
             if isinstance(result, _Redirect):
                 self._send(HTTPStatus.SEE_OTHER, b"", "text/plain", location=result.path)

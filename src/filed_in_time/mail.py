@@ -182,7 +182,7 @@ class SmtpMailer:
         except smtplib.SMTPRecipientsRefused as error:
             code, text = error.recipients[address]
             raise RefusedError(_said(code, text)) from error
-        except smtplib.SMTPResponseException as error:
+        except (smtplib.SMTPSenderRefused, smtplib.SMTPDataError) as error:
             # Once a server has the whole message, only a clear no means it didn't take it.
             if isinstance(error, smtplib.SMTPDataError) and not 400 <= error.smtp_code < 600:
                 raise

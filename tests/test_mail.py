@@ -155,7 +155,11 @@ def test_a_clear_no_after_the_message_is_a_refusal(servers: MailServers) -> None
         hand_over()
 
 
-@pytest.mark.parametrize("answer", [b"", b"25", b"\r\n", b"252 accepted\r\n", b"250-queued\r\n"])
+@pytest.mark.parametrize(
+    "answer",
+    [b"", b"25", b"\r\n", b"252 accepted\r\n", b"250-queued\r\n", b"250 " + b"x" * 9_000],
+    ids=["nothing", "half", "blank", "odd", "unfinished", "endless"],
+)
 def test_anything_unclear_after_the_message_is_not(servers: MailServers, answer: bytes) -> None:
     """The server has the message, so it may well be delivered."""
     servers.smtp.after_message = lambda address: answer

@@ -418,3 +418,16 @@ def test_the_page_notices_new_irs_files_while_it_is_open(data: Path) -> None:
     assert "No IRS files here" in browser.get(PAGE).text
     server.shutdown()
     server.server_close()
+
+
+def test_says_so_when_something_unexpected_goes_wrong(
+    browser: Browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object) -> None:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr("filed_in_time.store.Store.reject", broken)
+    reply = browser.submit(PAGE, f"{PAGE}/reject", reason="Wrong contact")
+    assert reply.status == 500
+    assert "This may not have been saved" in reply.text
+    assert "disk full" in reply.text
