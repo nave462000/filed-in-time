@@ -19,6 +19,9 @@ LOGIN = b"hello@project.example"
 
 
 class _Server:
+    starts_in_the_open = False
+    """Whether a client connects without encryption, and has to ask for it (port 587)."""
+
     def __init__(self, certificate: Path, key: Path) -> None:
         self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self._context.load_cert_chain(certificate, key)
@@ -38,10 +41,15 @@ class _Server:
         # Send every line at once. Otherwise each short answer would wait 40 ms for the one before.
         connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
+            if self.starts_in_the_open:
+                self.agree_to_encrypt(connection)
             with self._context.wrap_socket(connection, server_side=True) as secure:
                 self.talk(secure, secure.makefile("rb"))
         except (OSError, ValueError):
             pass
+
+    def agree_to_encrypt(self, connection: socket.socket) -> None:
+        raise NotImplementedError
 
     def talk(self, client: ssl.SSLSocket, lines: BinaryIO) -> None:
         raise NotImplementedError
@@ -58,12 +66,22 @@ class SmtpServer(_Server):
 
     def __init__(self, certificate: Path, key: Path) -> None:
         self.delivered: list[tuple[str, bytes]] = []
+        self.seen_in_the_open = b""
+        """What anyone on the network could have read."""
         self.at_recipient: Callable[[str], bytes] = lambda address: b"250 ok"
         self.after_message: Callable[[str], bytes] = lambda address: b"250 2.0.0 queued"
         super().__init__(certificate, key)
 
+    def agree_to_encrypt(self, connection: socket.socket) -> None:
+        connection.sendall(b"220 localhost ESMTP\r\n")
+        while b"STARTTLS" not in (line := connection.recv(1_000)):
+            self.seen_in_the_open += line
+            connection.sendall(b"250-localhost\r\n250 STARTTLS\r\n")
+        connection.sendall(b"220 go ahead\r\n")
+
     def talk(self, client: ssl.SSLSocket, lines: BinaryIO) -> None:
-        client.sendall(b"220 localhost ESMTP\r\n")
+        if not self.starts_in_the_open:
+            client.sendall(b"220 localhost ESMTP\r\n")
         address = ""
         while line := lines.readline():
             command = line.strip().upper()
