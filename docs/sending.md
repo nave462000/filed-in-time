@@ -141,3 +141,13 @@ checked against, and a test fails if the wording changes without a new check. Wh
 something no text covers, the draft has a gap in it, and can't be approved until the owner fills it.
 
 `filed-in-time replies --totals` prints how many replies there were of each kind, and names no one.
+
+## How it's been tested
+
+- The tests run the real commands against [small encrypted mail servers](../tests/mail_servers.py),
+  through the same mail code that would talk to a provider.
+- Three times, a separate Claude agent was asked to break the rules above. The first found 18 ways,
+  the second round 14 and the third 9, rarer each time. Each is fixed and has a test. There may well
+  be more, so the first real messages should be few, and to people who know you.
+- It has read a mailbox on a real mail server, [Dovecot](https://dovecot.org). It hasn't been tried
+  with a mail provider yet.
