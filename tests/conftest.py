@@ -61,7 +61,7 @@ def servers(
 ) -> Iterator[MailServers]:
     """Mail servers at "localhost", on the usual ports as far as the program can tell."""
     running = MailServers(SmtpServer(*certificate), ImapServer(*certificate))
-    ports = {465: running.smtp.port, 993: running.imap.port}
+    ports = {465: running.smtp.port, 587: running.smtp.port, 993: running.imap.port}
     connect = socket.create_connection
 
     def redirected(address: tuple[str, int], *args: Any, **options: Any) -> socket.socket:

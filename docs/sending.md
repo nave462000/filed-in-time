@@ -1,7 +1,8 @@
 # Sending, and what comes back
 
-**Status: built and tested, never used.** Nothing has been sent to anyone. Sending is off until the
-owner turns it on, and even then it only sends messages they've approved one by one.
+**Status: built and tested.** Sending is off until the owner turns it on, and even then it only sends
+messages they've approved one by one. How many went out, and what came back, will be published in
+[the results](../results), as totals.
 
 ## What has to be true before a message goes out
 
@@ -65,6 +66,10 @@ imap_host = "imap.project.example"
 daily_limit = 20
 enabled = false          # change to true when you're ready to send
 ```
+
+With Gmail, `from_address` and `user` are both your Gmail address, and
+[the servers](https://developers.google.com/workspace/gmail/imap/imap-smtp) are `smtp.gmail.com` and
+`imap.gmail.com`.
 
 The password doesn't go in there. The program asks for it, or reads it from
 `FILED_IN_TIME_MAIL_PASSWORD`. A name or address that could pass for the IRS or another government

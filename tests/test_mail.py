@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import imaplib
+import re
 import smtplib
 import urllib.parse
 from email import message_from_bytes
@@ -118,8 +119,8 @@ def test_a_name_from_the_web_cannot_add_a_header() -> None:
 RAW = b"Subject: Hi\r\n\r\nHello.\r\n.Dots stay\r\n"
 
 
-def hand_over() -> None:
-    with SmtpMailer(SETTINGS, "secret") as mailer:
+def hand_over(settings: Settings = SETTINGS) -> None:
+    with SmtpMailer(settings, "secret") as mailer:
         mailer.send("clubs@chess.example", RAW)
 
 
@@ -149,6 +150,13 @@ def test_only_a_clear_code_counts_against_the_address(
         hand_over()
     assert refused.value.bad_address is bad_address
     assert servers.smtp.delivered == []
+
+
+def test_port_587_is_encrypted_before_anything_is_said(servers: MailServers) -> None:
+    servers.smtp.starts_in_the_open = True
+    hand_over(SETTINGS._replace(smtp_port=587))
+    assert len(servers.smtp.delivered) == 1
+    assert re.fullmatch(rb"(?i)ehlo \S+\r\n", servers.smtp.seen_in_the_open), "not the password"
 
 
 def test_a_clear_no_after_the_message_is_a_refusal(servers: MailServers) -> None:

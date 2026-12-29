@@ -10,8 +10,8 @@ nobody told the next one.
 This project uses public IRS data to find the groups about to lose their status, and works out how
 to reach someone who can still fix it.
 
-> **Nothing has been sent to anyone.** No message will go out until the project's owner has
-> approved its exact text and recipient.
+> **Did you get an email from us?** [Here's how to check it](docs/got-an-email.md), without taking
+> our word for anything.
 
 ## The problem
 
@@ -78,7 +78,7 @@ status in 2023, 19% have had it restored.
 | 2. Parents | Ranks parent organizations by the chapters they're likely to lose, and drafts an email to each | Done |
 | 3. Research | Looks for a current public contact for each group, with a source for every claim | Built, not yet run |
 | 4. Review | Shows the owner each draft beside its evidence, to approve, edit or reject | Done |
-| 5. Send | Sends approved messages only, reads the replies and drafts answers | Built, off by default |
+| 5. Send | Sends approved messages only, reads the replies and drafts answers | Built. How many went out, and what came back, will be in [the results](results) |
 | 6. Measure | Compares filing rates between groups told in February and groups told in April | Built, and [the plan](docs/test-plan.md) is fixed. Nothing measured yet |
 
 Planned after that: [charities California bars from
