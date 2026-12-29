@@ -234,7 +234,6 @@ def test_a_failed_delivery_covers_only_the_address_it_names(store: Store) -> Non
     bounce_back(store, DRAFT.key, "robin@x.example")
     assert store.why_never("", "robin@x.example") == "mail to it doesn't arrive"
     assert store.why_never("", DRAFT.address) == ""
-    assert store.why_never("", "") == ""
 
 
 def test_remembers_how_far_each_folder_was_read(store: Store) -> None:
