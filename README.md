@@ -53,7 +53,7 @@ So about one in five sorts it out without help. That's the number a message has 
 ever reach 100%, because many of these groups have closed. The files can't say which, so looking
 for a sign of life is part of the research step.
 
-Most of that one in five waits for the deadline. By April, [only 7% to 8% of single
+Many of them wait until the deadline is close. By April, [only 7% to 8% of single
 groups](results/2026-12-29-pace.md) have filed, so that's what [our test](docs/test-plan.md)
 compares against.
 
@@ -105,7 +105,8 @@ filed-in-time fetch
 filed-in-time report
 ```
 
-[Looking for contacts](docs/research.md) also needs a Claude API account. Nothing else does.
+[Looking for contacts](docs/research.md) also needs a Claude API account, and
+[sending](docs/sending.md) needs a mailbox.
 
 The report takes under a minute. Your totals will differ a little from the ones above, because the
 IRS updates its files every month.
