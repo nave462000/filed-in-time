@@ -133,7 +133,7 @@ def place(store: Store, reply: SavedReply, organization: str) -> None:
     store.place_reply(reply.id, organization, done=is_all)
     if reply.kind is Kind.BOUNCED:
         for send in store.sends():
-            if send.draft_key in (organization, organization + REMINDER):
+            if send.organization == organization:
                 store.give_up_on(send.address, "mail to it came back")
 
 

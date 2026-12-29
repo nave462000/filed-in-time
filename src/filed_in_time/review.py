@@ -262,7 +262,7 @@ class _Handler(BaseHTTPRequestHandler):
         """The ticked emails aren't about anyone we wrote to."""
         numbers = [int(key[6:]) for key in form if re.fullmatch(r"reply_\d{1,9}", key)]
         ticked = [reply for number in numbers if (reply := store.reply(number))]
-        unmatched = [reply for reply in ticked if not reply.organization and not reply.done]
+        unmatched = [reply for reply in ticked if not reply.organization]
         if not unmatched:
             raise _RefusedError(HTTPStatus.BAD_REQUEST, "Tick the ones to set aside first.")
         for reply in unmatched:

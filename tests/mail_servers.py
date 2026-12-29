@@ -144,7 +144,8 @@ class ImapServer(_Server):
                     for number, (when, _) in enumerate(folder, 1)
                     if when.date() >= since and number >= first
                 ]
-                for start in range(0, max(1, len(hits)), 2):  # A server may split its answer.
+                hits.reverse()  # A server may use any order, and split its answer.
+                for start in range(0, max(1, len(hits)), 2):
                     some = " ".join(map(str, hits[start : start + 2]))
                     client.sendall(f"* SEARCH {some}".rstrip().encode() + b"\r\n")
             elif name == "FETCH":

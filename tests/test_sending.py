@@ -435,7 +435,8 @@ def test_what_was_sent_is_kept_as_it_was(store: Store) -> None:
     [
         "UPDATE sends SET address = 'x'",
         "DELETE FROM sends",
-        "UPDATE sends SET state = 'refused'",
+        "UPDATE sends SET state = 'refused' WHERE state = 'sent'",
+        "UPDATE sends SET state = 'started' WHERE state = 'refused'",
         "UPDATE dead_addresses SET address = 'x'",
         "DELETE FROM dead_addresses",
     ],
@@ -443,6 +444,8 @@ def test_what_was_sent_is_kept_as_it_was(store: Store) -> None:
 def test_the_record_of_what_was_sent_cannot_be_rewritten(store: Store, change: str) -> None:
     store.start_send(READY, "<1@x>")
     store.finish_send("<1@x>", "sent")
+    store.start_send(READY._replace(key="parent:0043"), "<2@x>")
+    store.finish_send("<2@x>", "refused")
     store.give_up_on(READY.address, "mail to it came back")
     with pytest.raises(sqlite3.IntegrityError):
         store._connection.execute(change)
