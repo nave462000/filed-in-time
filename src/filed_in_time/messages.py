@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import tomllib
+import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from importlib import resources
@@ -329,7 +330,34 @@ def problems(message: Message, as_of: dt.date) -> list[str]:
     ]
     found += [f"It still has a blank to fill in: {gap}" for gap in _PLACEHOLDER.findall(text)]
     found += [f'It seems to ask for something: "{word}"' for word in _requests(message.body)]
+    if message.subject != " ".join(message.subject.split()) or not message.subject.isprintable():
+        found.append("Its subject isn't one line of ordinary text.")
+    if any(unicodedata.category(c) in ("Cc", "Cs") and c not in "\n\t" for c in message.body):
+        found.append("It has a hidden character that can't be sent.")
     return found
+
+
+_WORD = r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+"
+_EMAIL = re.compile(
+    rf"{_WORD}(\.{_WORD})*@([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+([a-z]{{2,}}|xn--[a-z0-9-]+)",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def is_email_address(text: str) -> bool:
+    """Whether this is one complete address, in the plain form every mail server takes.
+
+    Rarer forms, such as office(main)@x.example, can reach someone else than they seem to.
+    """
+    return len(text) <= 254 and _EMAIL.fullmatch(text) is not None
+
+
+def same_address(text: str) -> str:
+    """The same for two ways of writing one address, so they can be compared."""
+    text = text.strip().lower()
+    if text.startswith(("http://", "https://")):
+        text = text.partition("://")[2].removeprefix("www.").partition("#")[0].rstrip("/")
+    return text
 
 
 def fingerprint(channel: str, address: str, message: Message) -> str:

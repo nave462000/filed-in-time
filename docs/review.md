@@ -9,8 +9,8 @@ separate command, and it's off by default.
 ## What approval means
 
 Approval covers one exact text to one exact address. It's stored as a fingerprint of both, so
-changing a single character of either cancels it. Nobody has to remember to cancel anything, and
-it holds even if someone edits the database directly.
+changing a single character of either cancels it, and changing it back doesn't bring it back.
+Nobody has to remember to cancel anything, and it holds even if someone edits the database directly.
 
 [`Store.approved()`](../src/filed_in_time/store.py) is the only place sending code may get messages
 from. It returns a draft only if all of these hold:

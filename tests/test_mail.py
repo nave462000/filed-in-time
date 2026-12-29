@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import datetime as dt
 import smtplib
+import urllib.parse
 from email import message_from_bytes
 from email.policy import default
 from pathlib import Path
-from typing import Any
 
 import pytest
+from conftest import MailServers
 from test_store import DRAFT
 
 from filed_in_time import mail
@@ -17,17 +18,18 @@ from filed_in_time.messages import Sender
 SENDER = Sender("Pat Example", "1 Example Street, Springfield")
 SETTINGS = Settings(
     from_address="hello@project.example",
-    smtp_host="smtp.project.example",
+    smtp_host="localhost",
     smtp_port=465,
     user="hello@project.example",
-    imap_host="imap.project.example",
+    imap_host="localhost",
     enabled=True,
 )
 TOML = """
 from_address = "hello@project.example"
-smtp_host = "smtp.project.example"
+smtp_host = "localhost"
 smtp_port = 465
 user = "hello@project.example"
+imap_host = "localhost"
 """
 
 
@@ -41,8 +43,12 @@ def test_sending_is_off_unless_the_owner_turns_it_on(tmp_path: Path) -> None:
     [
         ("smtp_port = 465", "smtp_port = 25", "encrypt"),
         ('"hello@project.example"\nsmtp', '"a@b.example, c@d.example"\nsmtp', "one complete"),
-        ('smtp_host = "smtp.project.example"', "", "smtp_host"),
+        ('smtp_host = "localhost"', "", "smtp_host"),
+        ('imap_host = "localhost"', "", "nobody would see a request to stop"),
         ("smtp_port = 465", "smtp_port = 465\npassword = 'x'", "password"),
+        ("smtp_port = 465", 'smtp_port = 465\nenabled = "false"', "without quotes"),
+        ("smtp_port = 465", 'smtp_port = 465\ndaily_limit = "20"', "without quotes"),
+        ("smtp_port = 465", "smtp_port = 465\ndaily_limit = true", "whole number"),
     ],
 )
 def test_unsafe_or_incomplete_settings_are_refused(
@@ -90,7 +96,8 @@ def test_the_email_is_the_approved_text_and_nothing_else() -> None:
     assert (email["Cc"], email["Bcc"]) == (None, None)
     assert email["From"] == '"Pat Example, Filed in Time" <hello@project.example>'
     assert email["Subject"] == DRAFT.message.subject
-    assert email["List-Unsubscribe"] == "<mailto:hello@project.example?subject=stop>"
+    unsubscribe = urllib.parse.unquote(email["List-Unsubscribe"])
+    assert unsubscribe == f"<mailto:hello@project.example?subject=stop {message_id.strip('<>')}>"
     assert mail.MARK in email["Message-ID"]
     assert f"\r\nSubject: {DRAFT.message.subject}\r\n".encode() in raw, "on one line"
     assert f"\r\nMessage-ID: {message_id}\r\n".encode() in raw
@@ -106,94 +113,137 @@ def test_a_name_from_the_web_cannot_add_a_header() -> None:
         mail.compose(sneaky, SENDER, SETTINGS, "<1@project.example>")
 
 
-class FakeServer:
-    def __init__(self, error: Exception | None = None) -> None:
-        self.error = error
+RAW = b"Subject: Hi\r\n\r\nHello.\r\n.Dots stay\r\n"
 
-    def send_message(self, email: Any) -> None:
-        if self.error:
-            raise self.error
+
+def hand_over() -> None:
+    with SmtpMailer(SETTINGS, "secret") as mailer:
+        mailer.send("clubs@chess.example", RAW)
+
+
+def test_hands_over_exactly_what_was_prepared(servers: MailServers) -> None:
+    hand_over()
+    assert servers.smtp.delivered == [("clubs@chess.example", RAW)]
 
 
 @pytest.mark.parametrize(
-    ("error", "about_address", "bad_address"),
+    ("answer", "bad_address"),
     [
-        (smtplib.SMTPRecipientsRefused({"x": (550, b"No such user")}), True, True),
-        (smtplib.SMTPRecipientsRefused({"x": (450, b"Try later")}), True, False),
-        (smtplib.SMTPSenderRefused(550, b"Not allowed", "me"), False, False),
-        (smtplib.SMTPDataError(554, b"Quota exceeded"), False, False),
+        (b"550 5.1.1 <clubs@chess.example>: No such user", True),
+        (b"550 5.2.1 Mailbox disabled", True),
+        (b"550 No such user here", False),
+        (b"553 5.7.1 <hello@project.example>: Sender address rejected", False),
+        (b"550 5.1.8 Sender domain not found", False),
+        (b"554 5.7.1 Relay access denied", False),
+        (b"452 4.5.3 Daily limit exceeded", False),
+        (b"421 4.7.0 Too many connections", False),
     ],
 )
-def test_tells_a_bad_address_from_a_server_refusing_us(
-    error: Exception, about_address: bool, bad_address: bool
+def test_only_a_clear_code_counts_against_the_address(
+    servers: MailServers, answer: bytes, bad_address: bool
 ) -> None:
-    mailer = SmtpMailer(SETTINGS, "secret")
-    mailer._server = FakeServer(error)  # type: ignore[assignment]
+    servers.smtp.at_recipient = lambda address: answer
     with pytest.raises(RefusedError) as refused:
-        mailer.send(mail.compose(DRAFT, SENDER, SETTINGS, "<1@project.example>"))
-    assert (refused.value.about_address, refused.value.bad_address) == (about_address, bad_address)
+        hand_over()
+    assert refused.value.bad_address is bad_address
+    assert servers.smtp.delivered == []
 
 
-def test_a_broken_connection_is_not_a_refusal() -> None:
-    mailer = SmtpMailer(SETTINGS, "secret")
-    mailer._server = FakeServer(smtplib.SMTPServerDisconnected("gone"))  # type: ignore[assignment]
-    with pytest.raises(smtplib.SMTPServerDisconnected):
-        mailer.send(mail.compose(DRAFT, SENDER, SETTINGS, "<1@project.example>"))
+def test_a_clear_no_after_the_message_is_a_refusal(servers: MailServers) -> None:
+    servers.smtp.after_message = lambda address: b"554 5.7.1 This looks like spam\r\n"
+    with pytest.raises(RefusedError, match="This looks like spam"):
+        hand_over()
 
 
-class FakeMailbox:
-    """An IMAP server that records what it was asked."""
-
-    def __init__(self, refuses: str = "") -> None:
-        self.log: list[str] = []
-        self._refuses = refuses
-
-    def _status(self, command: str) -> str:
-        return "NO" if command == self._refuses else "OK"
-
-    def __call__(self, host: str, ssl_context: object) -> FakeMailbox:
-        return self
-
-    def __enter__(self) -> FakeMailbox:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        pass
-
-    def login(self, user: str, password: str) -> None:
-        pass
-
-    def select(self, folder: str, readonly: bool) -> tuple[str, list[bytes]]:
-        self.log.append(f"select {folder} readonly={readonly}")
-        return self._status("select"), [b""]
-
-    def search(self, charset: None, criteria: str) -> tuple[str, list[bytes]]:
-        self.log.append(criteria)
-        found = "clubs@chess.example" in criteria or "References" in criteria
-        return self._status("search"), [b"7" if found else b""]
-
-    def fetch(self, number: str, parts: str) -> tuple[str, list[tuple[bytes, bytes]]]:
-        self.log.append(f"fetch {number} {parts}")
-        return self._status("fetch"), [(b"7", b"raw email")]
+@pytest.mark.parametrize("answer", [b"", b"25", b"\r\n", b"252 accepted\r\n", b"250-queued\r\n"])
+def test_anything_unclear_after_the_message_is_not(servers: MailServers, answer: bytes) -> None:
+    """The server has the message, so it may well be delivered."""
+    servers.smtp.after_message = lambda address: answer
+    with pytest.raises(smtplib.SMTPException):
+        hand_over()
+    assert len(servers.smtp.delivered) == 1
 
 
-@pytest.mark.parametrize("command", ["select", "search", "fetch"])
-def test_a_refusal_never_passes_for_an_empty_mailbox(
-    monkeypatch: pytest.MonkeyPatch, command: str
-) -> None:
+# The mailbox
+
+SINCE = dt.date(2027, 1, 5)
+NOON = dt.datetime(2027, 1, 5, 12, tzinfo=dt.UTC)
+
+
+def read() -> list[bytes | None]:
+    return [email.raw for email in mail.read_mailbox(SETTINGS, "secret", SINCE)]
+
+
+def test_reads_every_folder_but_drafts_and_changes_nothing(servers: MailServers) -> None:
+    for number in range(5):
+        servers.imap.put(b"%d" % number, NOON)
+    servers.imap.put(b"spam", NOON, "Spam", "\\Junk")
+    servers.imap.put(b"sorted by a rule", NOON, "Clubs/2027")
+    servers.imap.put(b"unfinished", NOON, "Drafts", "\\Drafts")
+    servers.imap.put(b"only a parent folder", NOON, "Top", "\\Noselect")
+    assert read() == [b"0", b"1", b"2", b"3", b"4", b"spam", b"sorted by a rule"]
+    opened = [line for line in servers.imap.log if line.startswith(("SELECT", "EXAMINE"))]
+    folders = ('"INBOX"', '"Spam"', '"Clubs/2027"')
+    assert opened == [f"EXAMINE {folder}" for folder in folders], "all read-only"
+    fetches = [line for line in servers.imap.log if "FETCH" in line]
+    assert all("BODY.PEEK[]" in line for line in fetches), "so nothing gets marked as read"
+
+
+def test_reads_what_the_server_dates_to_the_day_before(servers: MailServers) -> None:
+    """A reply on the first evening can have yesterday's date by the server's clock."""
+    servers.imap.put(b"long before", NOON - dt.timedelta(days=3))
+    servers.imap.put(b"that evening", NOON - dt.timedelta(days=1))
+    assert read() == [b"that evening"]
+
+
+def test_reads_gmails_folders_once(servers: MailServers) -> None:
+    servers.imap.put(b"in the inbox", NOON)
+    servers.imap.put(b"in the inbox", NOON, "[Gmail]/All Mail", "\\All")
+    servers.imap.put(b"archived", NOON, "[Gmail]/All Mail", "\\All")
+    servers.imap.put(b"spam", NOON, "[Gmail]/Spam", "\\Junk")
+    assert read() == [b"in the inbox", b"archived", b"spam"]
+
+
+def test_is_not_confused_by_news_about_other_emails(servers: MailServers) -> None:
+    servers.imap.interrupts = True
+    servers.imap.put(b"stop", NOON)
+    assert read() == [b"stop"]
+
+
+def test_one_email_the_server_will_not_give_does_not_hide_the_rest(servers: MailServers) -> None:
+    servers.imap.put(b"broken", NOON)
+    servers.imap.put(b"stop", NOON)
+    servers.imap.withheld = {1}
+    broken, fine = mail.read_mailbox(SETTINGS, "secret", SINCE)
+    assert broken == ('"INBOX" 1', None)
+    assert fine.raw == b"stop"
+
+
+@pytest.mark.parametrize("command", ["LIST", "EXAMINE", "SEARCH"])
+def test_a_refusal_never_passes_for_an_empty_mailbox(servers: MailServers, command: str) -> None:
     """Otherwise a request to stop could go unnoticed."""
-    monkeypatch.setattr("filed_in_time.mail.imaplib.IMAP4_SSL", FakeMailbox(refuses=command))
-    with pytest.raises(mail.READ_ERROR, match="the mail server said NO"):
-        mail.read_answers(SETTINGS, "secret", dt.date(2027, 1, 5), ["clubs@chess.example"])
+    servers.imap.refuses = command
+    with pytest.raises(mail.READ_ERROR):
+        read()
 
 
-def test_reads_only_answers_to_us_and_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    mailbox = FakeMailbox()
-    monkeypatch.setattr("filed_in_time.mail.imaplib.IMAP4_SSL", mailbox)
-    found = mail.read_answers(SETTINGS, "secret", dt.date(2027, 1, 5), ["clubs@chess.example"])
-    assert found == [b"raw email"], "found by two searches, read once"
-    assert mailbox.log[0] == "select INBOX readonly=True"
-    assert [line for line in mailbox.log if line.startswith("fetch")] == ["fetch 7 (BODY.PEEK[])"]
-    searches = [line for line in mailbox.log if line.startswith("(")]
-    assert all("SINCE 05-Jan-2027" in search for search in searches)
-    assert all("filed-in-time@project.example" in s or "clubs@chess" in s for s in searches)
+def test_refuses_a_mailbox_with_a_lot_of_other_mail(
+    servers: MailServers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mail, "_MOST_EMAILS", 2)
+    for _ in range(3):
+        servers.imap.put(b"newsletter", NOON)
+    with pytest.raises(MailError, match="only for this project"):
+        read()
+
+
+def test_understands_folder_names_with_unusual_characters() -> None:
+    listing = [
+        b'(\\HasNoChildren) "/" INBOX',
+        b'(\\HasNoChildren) "/" "Two words"',
+        (b'(\\HasNoChildren) "/" {9}', b'Say "hi"\\'),
+        b"",
+        None,
+    ]
+    assert mail._folders(listing) == ["INBOX", '"Two words"', '"Say \\"hi\\"\\\\"']
+    assert mail._folders([None]) == ["INBOX"]

@@ -18,7 +18,7 @@ from filed_in_time import messages, survey
 from filed_in_time.messages import Sender
 from filed_in_time.parents import Ranking
 from filed_in_time.risk import Status
-from filed_in_time.store import REMINDER, Draft, Evidence, Finding, Standing, Subject
+from filed_in_time.store import REMINDER, Draft, Evidence, Finding, Sent, Standing, Subject
 
 
 class NotesError(Exception):
@@ -70,11 +70,12 @@ def draft_parents(
     ranking: Ranking,
     researched: list[ParentNotes],
     sender: Sender,
-    first_sent: Mapping[str, dt.date] | None = None,
+    first_sent: Mapping[str, Sent] | None = None,
 ) -> list[Draft]:
     """Write one email for each researched parent that still has a chapter at risk.
 
-    Given `first_sent`, the days on which some were first written to, write reminders to those.
+    Given `first_sent`, the first messages to some of them, write reminders to those. A reminder
+    goes to the address the first one really went to, which the owner may have corrected.
     """
     parents = {f"parent:{parent.group_number}": parent for parent in ranking.parents}
     drafts = []
@@ -82,14 +83,14 @@ def draft_parents(
         key = f"parent:{notes.group_number}"
         if key not in parents or (first_sent is not None and key not in first_sent):
             continue
-        parent, day = parents[key], first_sent[key] if first_sent is not None else None
+        parent, first = parents[key], first_sent[key] if first_sent is not None else None
         drafts.append(
             Draft(
-                key=key + REMINDER if day else key,
+                key=key + REMINDER if first else key,
                 organization=notes.name,
                 recipient=notes.recipient,
-                channel=notes.channel,
-                address=notes.address,
+                channel=_channel(first.address) if first else notes.channel,
+                address=first.address if first else notes.address,
                 message=messages.to_parent(
                     parent,
                     notes.name,
@@ -98,7 +99,7 @@ def draft_parents(
                     sender,
                     ranking.as_of,
                     notes.note,
-                    day,
+                    first.day if first else None,
                 ),
                 as_of=ranking.as_of,
                 due=min(chapter.due for chapter in parent.at_risk),
@@ -115,7 +116,7 @@ def draft_groups(
     findings: list[Finding],
     sender: Sender,
     standings: Mapping[str, Standing],
-    first_sent: Mapping[str, dt.date] | None = None,
+    first_sent: Mapping[str, Sent] | None = None,
 ) -> list[Draft]:
     """Write one message for each group with a usable email address or web form.
 
@@ -133,11 +134,13 @@ def draft_groups(
             target.last_filed,
         ):
             continue
+        if standing.is_parent:
+            continue  # It hears from us about its chapters, and once is enough.
         target = target._replace(as_of=standing.as_of)
         key = f"group:{target.ein}"
         if first_sent is not None and key not in first_sent:
             continue
-        day = first_sent[key] if first_sent is not None else None
+        first = first_sent[key] if first_sent is not None else None
         name = " ".join((finding.answer["name"] or messages.tidy_name(target.name)).split())
         host = urllib.parse.urlsplit(contact["evidence"]["url"]).hostname or "its website"
         # The contact comes last among the claims. What matters is whether it's on the page itself.
@@ -145,12 +148,18 @@ def draft_groups(
         evidence = (*others, last._replace(page_check=finding.page_checks["contact"] or ""))
         drafts.append(
             Draft(
-                key=key + REMINDER if day else key,
+                key=key + REMINDER if first else key,
                 organization=name,
                 recipient=contact["reaches"],
-                channel=contact["kind"],
-                address=contact["value"],
-                message=messages.to_group(target, name, host.removeprefix("www."), sender, day),
+                channel=_channel(first.address) if first else contact["kind"],
+                address=first.address if first else contact["value"],
+                message=messages.to_group(
+                    target,
+                    name,
+                    host.removeprefix("www."),
+                    sender,
+                    first.day if first else None,
+                ),
                 as_of=target.as_of,
                 due=target.due,
                 evidence=evidence,
@@ -158,3 +167,7 @@ def draft_groups(
             )
         )
     return drafts
+
+
+def _channel(address: str) -> str:
+    return "web form" if address.startswith("https://") else "email"

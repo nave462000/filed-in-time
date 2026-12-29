@@ -21,7 +21,16 @@ from typing import NamedTuple, cast
 from filed_in_time import answers, messages, replies, review_pages, sending
 from filed_in_time.messages import Message, Sender
 from filed_in_time.review_pages import Html, draft_path
-from filed_in_time.store import ANSWER, ApprovalError, Draft, HandCheck, Kind, Store, open_store
+from filed_in_time.store import (
+    ANSWER,
+    ApprovalError,
+    Draft,
+    HandCheck,
+    Kind,
+    SavedReply,
+    Store,
+    open_store,
+)
 
 _HOST = "127.0.0.1"
 _MAX_FORM_BYTES = 200_000
@@ -45,23 +54,31 @@ class _Redirect(NamedTuple):
     path: str
 
 
-def _utc_today() -> dt.date:
-    return dt.datetime.now(tz=dt.UTC).date()
+def _local_today() -> dt.date:
+    return dt.datetime.now(tz=dt.UTC).astimezone().date()
+
+
+def _no_files(store: Store) -> None:
+    return None
 
 
 def make_server(
     data_dir: Path,
     port: int,
-    newest: dt.date | None = None,
-    today: Callable[[], dt.date] = _utc_today,
+    newest: Callable[[Store], dt.date | None] = _no_files,
+    today: Callable[[], dt.date] = _local_today,
 ) -> ThreadingHTTPServer:
-    """Set up the page. `port` 0 picks any free one. `newest` is the date of the IRS files here."""
+    """Set up the page. `port` 0 picks any free one.
+
+    `newest` gives the date of the IRS files here. It's asked each time, because new ones can be
+    downloaded while the page is open.
+    """
     token = secrets.token_urlsafe(32)
 
     class Handler(_Handler):
         _data_dir = data_dir
         _token = token
-        _newest = newest
+        _newest = staticmethod(newest)
         _today = staticmethod(today)
 
     return ThreadingHTTPServer((_HOST, port), Handler)
@@ -70,7 +87,7 @@ def make_server(
 class _Handler(BaseHTTPRequestHandler):
     _data_dir: Path
     _token: str
-    _newest: dt.date | None
+    _newest: Callable[[Store], dt.date | None]
     _today: Callable[[], dt.date]
 
     def do_GET(self) -> None:
@@ -134,10 +151,7 @@ class _Handler(BaseHTTPRequestHandler):
         if match := re.fullmatch(r"/replies/(\d{1,9})", path):
             reply = store.reply(int(match[1]))
             if reply:
-                first = store.draft(reply.organization)
-                answer = store.draft(f"{ANSWER}{reply.organization}:{reply.id}")
-                body = review_pages.reply_detail(reply, first, answer, self._token)
-                return review_pages.page("Reply", body, "Replies", notice)
+                return self._reply(store, reply, notice)
         if path == "/research":
             body = review_pages.finding_list(store.findings())
             return review_pages.page("Research", body, "Research", notice)
@@ -155,20 +169,33 @@ class _Handler(BaseHTTPRequestHandler):
                     return review_pages.page("Research", body, "Research", notice)
         raise _RefusedError(HTTPStatus.NOT_FOUND, "There's nothing at this address.")
 
+    def _reply(self, store: Store, reply: SavedReply, notice: str) -> Html:
+        first = store.draft(reply.organization)
+        answer = store.draft(f"{ANSWER}{reply.organization}:{reply.id}")
+        ours = replies.texts_sent(store, reply.organization)
+        written_to = {send.organization for send in store.sends() if send.state != "refused"}
+        names = {key: draft.organization for key in written_to if (draft := store.draft(key))}
+        body = review_pages.reply_detail(reply, ours, first, answer, names, self._token)
+        return review_pages.page("Reply", body, "Replies", notice)
+
     def _draft(self, store: Store, draft: Draft, notice: str) -> Html:
         answers_to = None
         if draft.is_answer and (reply := store.reply(draft.reply_number)):
-            first = store.draft(draft.organization_key)
-            answers_to = review_pages.reply_card(reply, first.message.body if first else "")
+            ours = replies.texts_sent(store, draft.organization_key)
+            answers_to = review_pages.reply_card(reply, ours)
         body = review_pages.draft_detail(
             draft,
             store.decision(draft),
             store.sent(draft.key),
-            sending.reasons_to_wait(draft, store, self._today(), self._newest),
+            self._reasons(store, draft),
             answers_to,
             self._token,
         )
         return review_pages.page(draft.organization, body, "Drafts", notice)
+
+    def _reasons(self, store: Store, draft: Draft) -> list[str]:
+        sender = messages.load_sender(self._data_dir)
+        return sending.reasons_to_wait(draft, store, self._today(), self._newest(store), sender)
 
     # Changes
 
@@ -189,14 +216,20 @@ class _Handler(BaseHTTPRequestHandler):
             )
             store.save_hand_check(match[1], check)
             return _Redirect("/research?done=saved")
-        if match := re.fullmatch(r"/replies/(\d{1,9})", path):
-            return self._settle_reply(store, int(match[1]), form)
+        if match := re.fullmatch(r"/replies/(\d{1,9})(/place)?", path):
+            reply = store.reply(int(match[1]))
+            if reply is None:
+                raise _RefusedError(HTTPStatus.NOT_FOUND, "There's nothing at this address.")
+            settle = self._place_reply if match[2] else self._settle_reply
+            return settle(store, reply, form)
         match = re.fullmatch(r"/drafts/([\w:]+)/(approve|reject|edit|sent|settle|heard)", path)
         draft = store.draft(match[1]) if match else None
         if match is None or draft is None:
             raise _RefusedError(HTTPStatus.NOT_FOUND, "There's nothing at this address.")
         if match[2] == "sent":
-            if reasons := sending.record_by_hand(store, draft, self._today(), self._newest):
+            sender = messages.load_sender(self._data_dir)
+            newest = self._newest(store)
+            if reasons := sending.record_by_hand(store, draft, self._today(), newest, sender):
                 raise _RefusedError(HTTPStatus.CONFLICT, " ".join(reasons))
             return _Redirect(f"{draft_path(draft)}?done=saved")
         if match[2] == "settle":
@@ -216,10 +249,15 @@ class _Handler(BaseHTTPRequestHandler):
         store.edit(draft.key, form["address"].strip(), Message(form["subject"].strip(), body))
         return _Redirect(f"{draft_path(draft)}?done=saved")
 
-    def _settle_reply(self, store: Store, number: int, form: dict[str, str]) -> _Redirect:
-        reply = store.reply(number)
-        if reply is None:
-            raise _RefusedError(HTTPStatus.NOT_FOUND, "There's nothing at this address.")
+    def _place_reply(self, store: Store, reply: SavedReply, form: dict[str, str]) -> _Redirect:
+        """Say who an email is about, if the program couldn't tell."""
+        organization = form["organization"]
+        if organization and not any(s.organization == organization for s in store.sends()):
+            raise _RefusedError(HTTPStatus.BAD_REQUEST, "We haven't written to them.")
+        replies.place(store, reply, organization)
+        return _Redirect(f"/replies/{reply.id}?done=saved" if organization else "/replies")
+
+    def _settle_reply(self, store: Store, reply: SavedReply, form: dict[str, str]) -> _Redirect:
         if form["kind"] not in list(Kind):
             raise _RefusedError(HTTPStatus.BAD_REQUEST, "There's no such kind of reply.")
         kind = Kind(form["kind"])
@@ -234,7 +272,7 @@ class _Handler(BaseHTTPRequestHandler):
         draft = replies.settle(store, reply, kind, texts, own_words, sender)
         if draft:
             return _Redirect(draft_path(draft))
-        store.finish_reply(number)
+        store.finish_reply(reply.id)
         return _Redirect("/replies?done=" + ("stopped" if kind is Kind.STOP else "saved"))
 
     def _form(self) -> dict[str, str]:
@@ -242,7 +280,8 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length > _MAX_FORM_BYTES:
             raise _RefusedError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "That's too much text.")
-        fields = urllib.parse.parse_qsl(self.rfile.read(length).decode("utf-8"))
+        text = self.rfile.read(length).decode("utf-8")
+        fields = urllib.parse.parse_qsl(text, keep_blank_values=True)
         form = _Form(fields)
         if not hmac.compare_digest(form.get("token", "").encode(), self._token.encode()):
             raise _RefusedError(

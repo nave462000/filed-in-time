@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
+import time
 from collections.abc import Iterator
 from email.message import EmailMessage
 from pathlib import Path
@@ -17,6 +19,7 @@ from test_store import DRAFT
 
 from filed_in_time import answers, replies
 from filed_in_time.answers import GAP
+from filed_in_time.mail import Arrived
 from filed_in_time.store import Kind, SavedReply, Store, open_store
 from filed_in_time.survey import BudgetError
 
@@ -79,7 +82,8 @@ def store(tmp_path: Path) -> Iterator[Store]:
 
 
 def collect(store: Store, *emails: bytes) -> dict[str, int]:
-    return dict(replies.collect(store, emails, SETTINGS))
+    mailbox = [Arrived(f"INBOX {number}", raw) for number, raw in enumerate(emails, 1)]
+    return dict(replies.collect(store, mailbox, SETTINGS))
 
 
 def only(store: Store) -> SavedReply:
@@ -116,11 +120,43 @@ def test_knows_an_address_we_wrote_to_even_without_the_thread(store: Store) -> N
     assert only(store).organization == DRAFT.key
 
 
-def test_leaves_out_mail_that_is_not_about_a_message_of_ours(store: Store) -> None:
-    stray = email("Buy now", From="shop@shop.example", In_Reply_To="<other@shop.example>")
-    assert collect(store, stray) == {"not about a message of ours": 1}
-    own = email("Hello", From=SETTINGS.from_address)
-    assert collect(store, own) == {}
+def test_knows_our_subject_when_nothing_else_is_left(store: Store) -> None:
+    """A provider can replace our Message-ID, and a colleague can answer from their own address."""
+    longer = DRAFT._replace(
+        key="parent:0043",
+        address="other@chess.example",
+        message=DRAFT.message._replace(subject=f"Royal {DRAFT.message.subject}"),
+    )
+    store.save([longer])
+    store.start_send(longer, "<9.filed-in-time@project.example>")
+    for number, subject in enumerate((DRAFT.message.subject, longer.message.subject)):
+        raw = email(
+            "stop",
+            From=f"colleague{number}@elsewhere.example",
+            In_Reply_To="<replaced@provider.example>",
+            Subject=f"[External] RE: {subject}",
+            Message_ID=f"<{number}@elsewhere.example>",
+        )
+        assert collect(store, raw) == {Kind.STOP: 1}
+    assert sorted(reply.organization for reply in store.replies()) == [DRAFT.key, longer.key]
+
+
+def test_keeps_mail_it_cannot_match_for_the_owner_to_look_at(store: Store) -> None:
+    stray = email(
+        "Buy now",
+        From="shop@shop.example",
+        In_Reply_To="<other@shop.example>",
+        Subject="Keep your tax-exempt status with our service",
+    )
+    assert collect(store, stray) == {replies.NOT_MATCHED: 1}
+    assert only(store).organization == ""
+    assert store.unplaced() == 1
+    replies.place(store, only(store), "")
+    assert store.unplaced() == 0, "the owner said it's about nobody we wrote to"
+
+
+def test_our_own_copies_are_not_replies(store: Store) -> None:
+    assert collect(store, email("Hello", From=SETTINGS.from_address)) == {}
     assert store.replies() == []
 
 
@@ -152,6 +188,46 @@ def test_a_request_to_stop_takes_effect_at_once(store: Store, text: str) -> None
     assert only(store).done, "nothing left for the owner to do"
 
 
+PARAGRAPHS = OURS.split("\n\n")
+OPT_OUT_LINE = next(line for line in OURS.splitlines() if "stop" in line)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"-----Original Message-----\nFrom: Pat\n\n{OURS}\n\nSTOP",
+        f"From: Pat\nSent: Tuesday\nTo: Robin\n\n{OURS}\n\nplease stop writing to us",
+        OURS.replace(OPT_OUT_LINE, f"{OPT_OUT_LINE}\nstop"),
+        "\n".join(f"> {line}" for line in [*PARAGRAPHS[:2], "STOP", *PARAGRAPHS[2:]]),
+        OURS.replace('"', "\N{LEFT DOUBLE QUOTATION MARK}") + "\nUnsubscribe",
+        f"{OURS}\n\n{'- No. 1, Oakland, CA' * 2_000}\n\nTake us off your list",
+    ],
+    ids=["below", "Outlook", "under our own line", "in the quote", "curly quotes", "far below"],
+)
+def test_a_request_to_stop_counts_wherever_it_is_typed(store: Store, body: str) -> None:
+    assert collect(store, email(body)) == {Kind.STOP: 1}
+
+
+def test_a_request_to_stop_counts_in_either_version_of_an_email(store: Store) -> None:
+    quote = "".join(f"<p>{text}</p>" for text in (*PARAGRAPHS[:2], "Stop", *PARAGRAPHS[2:]))
+    only_html = email(html=f"<blockquote>{quote}</blockquote>", Message_ID="<1@x.example>")
+    stub = EmailMessage()
+    stub["From"], stub["In-Reply-To"] = "robin@chess.example", SENT
+    stub.set_content("This email needs a program that shows HTML.")
+    stub.add_alternative("<p>Please stop writing to us.</p>", subtype="html")
+    assert collect(store, only_html, stub.as_bytes()) == {Kind.STOP: 2}
+    assert "Please stop writing" in store.replies()[0].body + store.replies()[1].body
+
+
+def test_a_long_subject_does_not_hide_a_request_to_stop(store: Store) -> None:
+    text = (
+        "Dear Pat, "
+        + "thank you for thinking of our little club. " * 5
+        + "Please remove us from it."
+    )
+    assert collect(store, email(text, Subject="Re: " + "x" * 200)) == {Kind.STOP: 1}
+
+
 def test_a_stop_in_the_subject_line_counts(store: Store) -> None:
     assert collect(store, email("", Subject="stop")) == {Kind.STOP: 1}
 
@@ -181,8 +257,50 @@ def test_our_own_words_quoted_back_are_not_a_request_to_stop(store: Store, text:
 def test_finds_what_they_wrote_among_unmarked_copies_of_our_text(width: int) -> None:
     lines = [line[i : i + width] for line in OURS.splitlines() for i in range(0, len(line), width)]
     copy = "\n".join(lines)
-    assert replies.new_text(f"Is this real?\n\n{copy}", OURS) == "Is this real?"
-    assert replies.new_text(f"{copy}\n\nIs this real?", OURS) == "Is this real?"
+    for body in (f"Is this real?\n\n{copy}", f"{copy}\n\nIs this real?"):
+        assert replies.new_text(body, [OURS]) == "Is this real?"
+
+
+def test_a_request_to_stop_covers_the_address_we_wrote_to(store: Store) -> None:
+    """Two groups can share an address, and whoever answers may use another one."""
+    collect(store, email("Stop writing to us", From="robin@home.example"))
+    for address in (DRAFT.address, "robin@home.example"):
+        assert store.why_never("parent:9999", address) == "they asked us to stop"
+
+
+def shared_address(store: Store) -> None:
+    other = DRAFT._replace(
+        key="parent:0043", message=DRAFT.message._replace(subject="Another subject")
+    )
+    store.save([other])
+    store.start_send(other, "<9.filed-in-time@project.example>")
+
+
+def test_a_new_email_from_a_shared_address_waits_for_the_owner(store: Store) -> None:
+    shared_address(store)
+    new = {"In_Reply_To": "", "Subject": "Hello", "From": DRAFT.address}
+    assert collect(store, email("One of us has closed.", **new)) == {replies.NOT_MATCHED: 1}
+    replies.place(store, only(store), DRAFT.key)
+    assert store.has_answered(DRAFT.key)
+    assert not store.has_answered("parent:0043")
+
+
+def test_a_stop_from_a_shared_address_covers_both_at_once(store: Store) -> None:
+    shared_address(store)
+    raw = email("Stop", In_Reply_To="", Subject="Hello", From=DRAFT.address)
+    assert collect(store, raw) == {replies.NOT_MATCHED: 1}
+    for key in (DRAFT.key, "parent:0043"):
+        assert store.why_never(key, DRAFT.address) == "they asked us to stop"
+    replies.place(store, only(store), DRAFT.key)
+    assert store.why_never(DRAFT.key, "") == "they asked us to stop"
+    assert store.unplaced() == 0
+
+
+def test_knows_someone_who_has_written_before(store: Store) -> None:
+    collect(store, email("What does it cost?", From="robin@home.example"))
+    new = {"In_Reply_To": "", "Subject": "Hello", "Message_ID": "<2@x.example>"}
+    assert collect(store, email("Please stop", From="robin@home.example", **new)) == {Kind.STOP: 1}
+    assert store.why_never(DRAFT.key, "") == "they asked us to stop"
 
 
 def test_a_help_desk_can_ask_us_to_stop(store: Store) -> None:
@@ -223,6 +341,8 @@ def test_recognizes_a_failure_from_a_server_that_sends_no_report(store: Store) -
 )
 def test_an_absence_note_is_not_an_answer(store: Store, headers: dict[str, str]) -> None:
     assert collect(store, email("I'm away until Monday.", **headers)) == {Kind.AUTOMATIC: 1}
+    assert store.has_answered(DRAFT.key), "until the owner has seen that it's only a note"
+    store.finish_reply(only(store).id)
     assert not store.has_answered(DRAFT.key)
 
 
@@ -239,13 +359,57 @@ def test_an_absence_note_is_not_an_answer(store: Store, headers: dict[str, str])
         b"From: x\nContent-Type: multipart/mixed\n\nno boundary",
         b"From: x\nContent-Type: message/delivery-status\n\n",
         b"Subject: =?utf-8?B?!!!?=\nFrom: =?utf-8?Q?=FF?= <a@b.example>\n\n",
+        b"From: x\nContent-Type: text/plain; charset=idna\n\nhello\n",
+        b"From: x\nContent-Type: text/plain; charset=undefined\n\nhello\n",
+        b'From: x\nContent-Type: text/plain; charset="utf-8\x00"\n\nhello\n',
+        b"Subject: =?\xff?q?x?=\n\nhi",
+        b"Subject: =?utf-16?B?2AA=?=\n\nhi",
+        b"From: x\nContent-Disposition: inline; filename*=idna''x%FF\n\nhi",
+        b"From: x\n" + b"Content-Type: message/rfc822\n\n" * 2_000 + b"hi",
+        b"Message-ID: <caf\xe9@x.example>\n\nhi",
     ],
 )
-def test_a_broken_email_does_not_stop_the_program(raw: bytes) -> None:
-    parsed = replies.parse(raw)
-    assert parsed.message_id.startswith("<")
-    assert " " not in parsed.message_id
+def test_a_broken_email_does_not_hide_the_one_after_it(store: Store, raw: bytes) -> None:
+    parsed = replies.read(raw)
+    assert re.fullmatch(r"<[!-;=?-~]+>", parsed.message_id)
     assert parsed.received_at.tzinfo is dt.UTC
+    assert collect(store, raw, email("Please stop")) == {replies.NOT_MATCHED: 1, Kind.STOP: 1}
+    assert store.why_never(DRAFT.key, "") == "they asked us to stop"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"Subject: " + b"=?a?q?" * 20_000 + b"\n\nhi",
+        b"\n\n" + b"\n" * 500_000,
+        b"\n\n" + b"1.1." * 200_000,
+        b"\n\n" + b"From: x\n" * 100_000,
+        b"\n\n" + b"On a day " * 100_000,
+        b"Content-Type: text/html\n\n" + b"<a='" * 200_000,
+        b"Content-Type: text/html\n\n" + b"<![CDATA[" * 100_000,
+    ],
+    ids=["subject", "blank lines", "digits", "headers", "one long line", "html", "cdata"],
+)
+def test_an_email_made_to_be_slow_is_not(store: Store, raw: bytes) -> None:
+    started = time.monotonic()
+    collect(store, raw)
+    assert time.monotonic() - started < 5
+
+
+def test_the_name_beside_an_address_cannot_pass_for_the_address(store: Store) -> None:
+    """Decoded first, this would read as an email from victim@bank.example."""
+    crafted = "=?utf-8?q?victim=40bank=2Eexample_=28?= <attacker@evil.example> (=?utf-8?q?=29?=)"
+    raw = email("What does it cost?").replace(
+        b"Robin Example <robin@chess.example>", crafted.encode()
+    )
+    collect(store, raw)
+    assert only(store).from_address in ("", "attacker@evil.example")
+    comma = "=?utf-8?q?Garc=C3=ADa=2C_Jos=C3=A9?= <jose@chess.example>"
+    raw = email("Hi", Message_ID="<2@x.example>").replace(
+        b"Robin Example <robin@chess.example>", comma.encode()
+    )
+    collect(store, raw)
+    assert "jose@chess.example" in {reply.from_address for reply in store.replies()}
 
 
 def test_reads_an_html_email_without_the_message_it_quotes() -> None:
@@ -253,14 +417,15 @@ def test_reads_an_html_email_without_the_message_it_quotes() -> None:
         "<style>p{color:red}</style><p>Is this <b>real</b>?</p><p>Robin</p>"
         f"<blockquote>{OURS}</blockquote>"
     )
-    assert replies.parse(email(html=html)).body == "Is this real?\nRobin"
+    body = replies.read(email(html=html)).body
+    assert replies.new_text(body, [OURS]) == "Is this real?\n\nRobin"
 
 
 def test_attachments_are_not_opened() -> None:
     made = EmailMessage()
     made["From"] = "a@b.example"
     made.add_attachment("secret plans", filename="plans.txt")
-    assert replies.parse(made.as_bytes()).body == ""
+    assert replies.read(made.as_bytes()).body == ""
 
 
 # Sorting with Claude
@@ -340,6 +505,7 @@ def test_does_not_pay_again_for_what_is_settled(store: Store) -> None:
     collect(store, email("Ticket received.", Auto_Submitted="auto-generated"))
     sort(store, sorted_as(Kind.AUTOMATIC))
     assert not sort(store).requests, "Claude has seen it"
+    assert store.has_answered(DRAFT.key), "but only the owner can say that nobody wrote it"
     collect(store, email("Never mind", Message_ID="<2@x.example>"))
     store.finish_reply(max(reply.id for reply in store.replies()))
     assert not sort(store).requests, "the owner has dealt with it"

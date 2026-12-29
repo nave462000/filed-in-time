@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Iterable
-from email.message import EmailMessage
+import urllib.parse
+from email import message_from_bytes
 from pathlib import Path
 
 import pytest
+from conftest import MailServers
 from fake_claude import FakeClaude, final
 from made_up import DECEMBER_2023, chapter, write_irs_files
 from test_mail import TOML
@@ -16,45 +17,18 @@ from test_replies import email, sorted_as
 
 from filed_in_time import cli, mail
 from filed_in_time.deadlines import Month
-from filed_in_time.mail import Settings
 from filed_in_time.store import Kind, open_store
 
 pytestmark = pytest.mark.usefixtures("clock")
 
 KEY = "parent:0042"
+JANUARY_6 = dt.datetime(2027, 1, 6, 9, tzinfo=dt.UTC)
 
 
-class FakeServer:
-    """Stands in for SmtpMailer. Counts connections, and can break on the first message."""
-
-    connections = 0
-    emails: list[EmailMessage]
-    breaks = False
-
-    def __call__(self, settings: Settings, password: str) -> FakeServer:
-        assert password == "secret"  # noqa: S105
-        return self
-
-    def __enter__(self) -> FakeServer:
-        self.connections += 1
-        self.emails = []
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        pass
-
-    def send(self, message: EmailMessage) -> None:
-        if self.breaks:
-            raise ConnectionResetError("reset by peer")
-        self.emails.append(message)
-
-
-@pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch) -> FakeServer:
-    fake = FakeServer()
-    monkeypatch.setattr(mail, "SmtpMailer", fake)
+@pytest.fixture(autouse=True)
+def password(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(mail.PASSWORD_VARIABLE, "secret")
-    return fake
+    monkeypatch.setattr("filed_in_time.sending._GAP", 0)
 
 
 @pytest.fixture
@@ -63,7 +37,7 @@ def data(tmp_path: Path) -> Path:
     write_irs_files(tmp_path, now=[chapter(1)], last_filed={1: DECEMBER_2023})
     (tmp_path / "parents.toml").write_text(NOTES)
     (tmp_path / "sender.toml").write_text(SENDER)
-    (tmp_path / "mail.toml").write_text(TOML + 'imap_host = "imap.x.example"\nenabled = true\n')
+    (tmp_path / "mail.toml").write_text(TOML + "enabled = true\n")
     run(tmp_path, "parents", "--draft", "--today", "2027-01-05")
     with open_store(tmp_path) as store:
         (draft,) = store.drafts()
@@ -77,7 +51,7 @@ def state(data: Path) -> list[str]:
 
 
 def test_send_only_looks_unless_told_otherwise(
-    data: Path, server: FakeServer, capsys: pytest.CaptureFixture[str]
+    data: Path, servers: MailServers, capsys: pytest.CaptureFixture[str]
 ) -> None:
     run(data, "send")
     said = capsys.readouterr().out
@@ -85,62 +59,81 @@ def test_send_only_looks_unless_told_otherwise(
     assert "- Chess League: clubs@chess.example" in said
     assert "Nothing was sent." in said
     assert "waiting for your decision" not in said
-    assert server.connections == 0
+    assert servers.smtp.delivered == []
     assert state(data) == []
 
 
 def test_send_says_what_still_needs_a_decision(
-    data: Path, server: FakeServer, capsys: pytest.CaptureFixture[str]
+    data: Path, servers: MailServers, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    run(data, "parents", "--draft", "--replace", "--today", "2027-01-05")
     with open_store(data) as store:
         store.edit(KEY, "help@chess.example", store.drafts()[0].message)
     run(data, "send", "--now")
     said = capsys.readouterr().out
     assert "0 can go out by email now" in said
     assert "Still waiting for your decision: 1." in said
-    assert server.connections == 0
+    assert servers.smtp.delivered == []
 
 
-def test_send_now_sends_what_was_approved(
-    data: Path, server: FakeServer, capsys: pytest.CaptureFixture[str]
+def test_send_now_sends_what_was_approved_once(
+    data: Path, servers: MailServers, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    run(data, "send", "--now")
-    assert [message["To"] for message in server.emails] == ["clubs@chess.example"]
+    for _ in range(2):
+        run(data, "send", "--now")
+    ((address, raw),) = servers.smtp.delivered
+    assert address == "clubs@chess.example"
+    assert b"Chess League" in raw
     assert "Sent: Chess League" in capsys.readouterr().out
     assert state(data) == ["sent"]
-    run(data, "send", "--now")
-    assert server.connections == 1, "nothing left to send, so no connection either"
 
 
-def test_send_now_refuses_while_sending_is_off(data: Path, server: FakeServer) -> None:
+def test_send_now_refuses_while_sending_is_off(data: Path, servers: MailServers) -> None:
     (data / "mail.toml").write_text(TOML)
     with pytest.raises(SystemExit, match="sending is off"):
         run(data, "send", "--now")
     (data / "mail.toml").unlink()
     with pytest.raises(SystemExit, match=r"docs/sending\.md"):
         run(data, "send", "--now")
-    assert server.connections == 0
+    assert servers.smtp.delivered == []
+
+
+def test_send_now_refuses_while_nobody_has_signed(data: Path, servers: MailServers) -> None:
+    """Someone could fill in the blanks of a draft by hand and never say who they are."""
+    (data / "sender.toml").unlink()
+    with pytest.raises(SystemExit, match="nobody has signed the messages"):
+        run(data, "send", "--now")
+    assert servers.smtp.delivered == []
 
 
 def test_send_explains_what_has_to_wait(
-    data: Path, server: FakeServer, capsys: pytest.CaptureFixture[str]
+    data: Path, servers: MailServers, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    filed = {1: Month(2026, 12)}
-    write_irs_files(data, now=[chapter(1)], last_filed=filed)
-    with open_store(data) as store:
-        store.save_standings({})
-        store._connection.execute("DELETE FROM standings")
+    newer = ("2026-12-07", "2027-01-04")
+    write_irs_files(data, now=[chapter(1)], last_filed={1: Month(2026, 12)}, published=newer)
     run(data, "send", "--now")
     assert "The group has filed or left the IRS list since" in capsys.readouterr().out
-    assert server.connections == 0
+    assert servers.smtp.delivered == []
 
 
-def test_a_broken_connection_is_explained(data: Path, server: FakeServer) -> None:
-    server.breaks = True
+def test_a_broken_connection_is_explained(data: Path, servers: MailServers) -> None:
+    servers.smtp.after_message = lambda address: b""
     with pytest.raises(SystemExit, match="the review page asks you whether it went out"):
         run(data, "send", "--now")
     assert state(data) == ["started"]
+    servers.smtp.after_message = lambda address: b"250 2.0.0 queued"
+    run(data, "send", "--now")
+    assert len(servers.smtp.delivered) == 1, "it may have arrived, so there's no second copy"
+
+
+def test_a_copy_in_the_sent_folder_settles_what_was_cut_off(
+    data: Path, servers: MailServers
+) -> None:
+    servers.smtp.after_message = lambda address: b""
+    with pytest.raises(SystemExit):
+        run(data, "send", "--now")
+    servers.imap.put(servers.smtp.delivered[0][1], JANUARY_6, "Sent", "\\Sent")
+    run(data, "replies")
+    assert state(data) == ["sent"]
 
 
 def test_send_needs_the_irs_files(tmp_path: Path) -> None:
@@ -148,41 +141,29 @@ def test_send_needs_the_irs_files(tmp_path: Path) -> None:
         run(tmp_path, "send")
 
 
-def mailbox(monkeypatch: pytest.MonkeyPatch, *emails: bytes) -> list[object]:
-    asked: list[object] = []
-
-    def read(
-        settings: Settings, password: str, since: dt.date, addresses: Iterable[str]
-    ) -> list[bytes]:
-        asked.append((since, set(addresses)))
-        return list(emails)
-
-    monkeypatch.setattr(mail, "read_answers", read)
-    return asked
+# Replies
 
 
 def test_replies_looks_nowhere_before_anything_was_sent(
-    data: Path, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+    data: Path, servers: MailServers, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    asked = mailbox(monkeypatch)
     run(data, "replies")
-    assert asked == []
+    assert "Nothing has gone out" in capsys.readouterr().out
+    assert servers.imap.log == []
 
 
 def test_replies_reads_sorts_and_counts(
     data: Path,
-    server: FakeServer,
+    servers: MailServers,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     run(data, "send", "--now")
-    raw = email("What does it cost?", From="clubs@chess.example")
-    asked = mailbox(monkeypatch, raw)
+    servers.imap.put(email("What does it cost?", From="clubs@chess.example"), JANUARY_6)
     claude = FakeClaude(final(sorted_as(Kind.QUESTION, "cost")))
     monkeypatch.setattr("anthropic.Anthropic", lambda max_retries: claude.client)
     capsys.readouterr()
     run(data, "replies", "--ask-claude")
-    assert asked == [(dt.date(2027, 1, 5), {"clubs@chess.example"})]
     said = capsys.readouterr().out
     assert "1 new: 1 needs reading" in said
     assert "1 sorted: 1 has a question" in said
@@ -196,10 +177,10 @@ def test_replies_reads_sorts_and_counts(
 
 
 def test_replies_without_claude_costs_nothing(
-    data: Path, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+    data: Path, servers: MailServers, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run(data, "send", "--now")
-    mailbox(monkeypatch, email("What does it cost?", From="clubs@chess.example"))
+    servers.imap.put(email("What does it cost?", From="clubs@chess.example"), JANUARY_6)
     monkeypatch.setattr("anthropic.Anthropic", None)
     run(data, "replies")
     with open_store(data) as store:
@@ -207,20 +188,106 @@ def test_replies_without_claude_costs_nothing(
         assert store.replies()[0].kind is Kind.UNSORTED
 
 
-def test_replies_says_when_the_mailbox_cannot_be_read(
-    data: Path, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("command", [("replies",), ("send", "--now")])
+def test_nothing_happens_when_the_mailbox_cannot_be_read(
+    data: Path, servers: MailServers, command: tuple[str, ...]
 ) -> None:
     run(data, "send", "--now")
-
-    def refuse(*args: object) -> list[bytes]:
-        raise mail.READ_ERROR("bad login")
-
-    monkeypatch.setattr(mail, "read_answers", refuse)
-    with pytest.raises(SystemExit, match="couldn't read the mailbox: bad login"):
-        run(data, "replies")
+    servers.imap.refuses = "SEARCH"
+    with pytest.raises(SystemExit, match="couldn't read the mailbox, so nothing was done"):
+        run(data, *command)
+    assert len(servers.smtp.delivered) == 1
 
 
 def test_asks_for_the_password_when_it_is_not_set(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(mail.PASSWORD_VARIABLE, raising=False)
     monkeypatch.setattr("getpass.getpass", lambda prompt: "typed")
     assert cli._password() == "typed"
+
+
+# Before a reminder goes out
+
+
+@pytest.fixture
+def reminded(data: Path, servers: MailServers, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Three weeks after the first message, with an approved reminder that nothing holds back."""
+    run(data, "send", "--now")
+    later = dt.date(2027, 1, 27)
+    monkeypatch.setattr("filed_in_time.cli._today", lambda: later)
+    monkeypatch.setattr("filed_in_time.store._now", lambda: f"{later}T17:00:00+00:00")
+    fresh = ("2027-01-20", "2027-01-20")
+    write_irs_files(data, now=[chapter(1)], last_filed={1: DECEMBER_2023}, published=fresh)
+    run(data, "parents", "--remind", "--today", str(later))
+    with open_store(data) as store:
+        reminder = store.draft(f"{KEY}:reminder")
+        assert reminder
+        store.approve(reminder.key, reminder.fingerprint)
+    servers.smtp.delivered.clear()
+    return data
+
+
+def test_the_reminder_goes_out_if_nobody_wrote(reminded: Path, servers: MailServers) -> None:
+    run(reminded, "send", "--now")
+    assert len(servers.smtp.delivered) == 1
+
+
+def unsubscribe_button(raw: bytes, person: str) -> bytes:
+    """The new email a mail program sends when someone presses Unsubscribe."""
+    link = message_from_bytes(raw)["List-Unsubscribe"].strip("<>")
+    subject = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query)["subject"][0]
+    return email("Sent by a mail program.", From=person, Subject=subject, In_Reply_To="")
+
+
+BROKEN = b"From: x@evil.example\nContent-Type: text/plain; charset=idna\n\nhello\n"
+COMMA_IN_NAME = '"Garc\u00eda, Jos\u00e9" <clubs@chess.example>'
+NEW = {"In_Reply_To": "", "Subject": "Your email"}
+"""Headers of a new email that says nothing about ours."""
+
+
+@pytest.mark.parametrize(
+    ("mails", "folder"),
+    [
+        ([email("Stop", From="clubs@chess.example", **NEW)], "INBOX"),
+        ([email("Stop", From="clubs@chess.example", **NEW)], "Archive"),
+        ([BROKEN, email("Stop", From="clubs@chess.example", **NEW)], "INBOX"),
+        ([email("Stop", From=COMMA_IN_NAME, **NEW)], "INBOX"),
+        ([email("Stop", From="colleague@elsewhere.example")], "INBOX"),
+        ([email("Hi", From="stranger@elsewhere.example", **NEW)], "INBOX"),
+        ([email("We filed it.", Precedence="bulk")], "INBOX"),
+        ([email("We filed it.", Auto_Submitted="auto-generated")], "INBOX"),
+    ],
+    ids=[
+        "a new email", "archived", "after a broken one", "a name with a comma", "a colleague",
+        "someone unknown", "labelled as bulk", "labelled as automatic",
+    ],
+)  # fmt: skip
+def test_send_now_reads_the_mailbox_first(
+    reminded: Path, servers: MailServers, mails: list[bytes], folder: str
+) -> None:
+    """The owner didn't run `replies`, but somebody has written."""
+    for raw in mails:
+        servers.imap.put(raw, JANUARY_6, folder)
+    run(reminded, "send", "--now")
+    assert servers.smtp.delivered == []
+
+
+def test_the_unsubscribe_button_works_for_someone_it_was_forwarded_to(
+    data: Path, servers: MailServers
+) -> None:
+    run(data, "send", "--now")
+    raw = unsubscribe_button(servers.smtp.delivered[0][1], "robin@home.example")
+    servers.imap.put(raw, JANUARY_6)
+    run(data, "replies")
+    with open_store(data) as store:
+        assert store.why_never(KEY, "") == "they asked us to stop"
+        assert store.unplaced() == 0
+
+
+def test_an_email_the_server_withholds_holds_everything_back(
+    reminded: Path, servers: MailServers, capsys: pytest.CaptureFixture[str]
+) -> None:
+    servers.imap.put(email("Stop"), JANUARY_6)
+    servers.imap.withheld = {1}
+    run(reminded, "send", "--now")
+    assert "Nothing goes out until you've said who these are about: 1" in capsys.readouterr().out
+    assert servers.smtp.delivered == []

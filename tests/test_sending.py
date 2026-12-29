@@ -5,18 +5,22 @@ from __future__ import annotations
 import datetime as dt
 import sqlite3
 from collections.abc import Iterator
+from email import message_from_bytes
 from email.message import EmailMessage
+from email.policy import default
 from pathlib import Path
+from typing import Any
 
 import pytest
+from conftest import SENT_AT
 from made_up import DECEMBER_2023, MAY, chapter, write_irs_files
 from test_mail import SENDER, SETTINGS
 from test_messages import at_risk, parent
 from test_store import DRAFT
 
-from filed_in_time import messages, sending
+from filed_in_time import mail, messages, sending
 from filed_in_time.deadlines import Month
-from filed_in_time.mail import MailError, RefusedError
+from filed_in_time.mail import MailError, RefusedError, Settings
 from filed_in_time.messages import Message
 from filed_in_time.risk import Status
 from filed_in_time.store import (
@@ -47,11 +51,13 @@ class Outbox:
         self.emails: list[EmailMessage] = []
         self._errors = list(errors)
 
-    def send(self, email: EmailMessage) -> None:
+    def send(self, address: str, email: bytes) -> None:
         error = self._errors.pop(0) if self._errors else None
         if error:
             raise error
-        self.emails.append(email)
+        message = message_from_bytes(email, policy=default)
+        assert message["To"] == address
+        self.emails.append(message)
 
 
 @pytest.fixture
@@ -79,12 +85,14 @@ def send(store: Store, outbox: Outbox, today: dt.date = TODAY, **settings: objec
 def why(
     store: Store, draft: Draft = READY, today: dt.date = TODAY, newest: dt.date = NEWEST
 ) -> str:
-    return " ".join(sending.reasons_to_wait(draft, store, today, newest))
+    return " ".join(sending.reasons_to_wait(draft, store, today, newest, SENDER))
 
 
-def reply(store: Store, kind: Kind, number: int = 1, organization: str = READY.key) -> int:
+def reply(
+    store: Store, kind: Kind, number: int = 1, organization: str = READY.key, done: bool = False
+) -> int:
     when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
-    assert store.save_reply(f"<{number}@x>", organization, "a@b.example", when, "", "", kind)
+    assert store.save_reply(f"<{number}@x>", organization, "a@b.example", when, "", "", kind, done)
     return max(saved.id for saved in store.replies())
 
 
@@ -147,30 +155,43 @@ def test_if_the_connection_breaks_it_is_never_sent_again(store: Store) -> None:
 
 
 def test_the_database_itself_refuses_a_second_send(store: Store) -> None:
-    store.start_send(READY, "<1@x>")
-    with pytest.raises(sqlite3.IntegrityError):
-        store.start_send(READY, "<2@x>")
+    assert store.start_send(READY, "<1@x>")
+    assert not store.start_send(READY, "<2@x>")
+    assert [send.message_id for send in store.sends()] == ["<1@x>"]
+
+
+def test_two_runs_at_once_send_one_copy(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The other run gets there between this one's last check and its own record."""
+    outbox = Outbox()
+    new_id = mail.new_message_id
+
+    def meanwhile(settings: Settings) -> str:
+        store.start_send(READY, "<other-run@x>")
+        return new_id(settings)
+
+    monkeypatch.setattr(mail, "new_message_id", meanwhile)
+    assert send(store, outbox) == 0
+    assert outbox.emails == []
 
 
 def test_a_bad_address_is_never_tried_again(store: Store) -> None:
     add(store, READY._replace(key="parent:0043"))
-    outbox = Outbox(RefusedError(550, "no such user", about_address=True))
+    outbox = Outbox(RefusedError("550 5.1.1 no such user"))
     assert send(store, outbox) == 0, "the second draft is for the same address"
     assert "must be left alone: the mail server refused it" in why(store)
 
 
-def test_a_temporary_refusal_can_be_tried_again(store: Store) -> None:
-    assert send(store, Outbox(RefusedError(450, "busy", about_address=True))) == 0
-    assert send(store, Outbox()) == 1
-
-
-def test_if_the_server_refuses_us_the_run_stops(store: Store) -> None:
-    add(store, READY._replace(key="parent:0043", address="other@chess.example"))
-    outbox = Outbox(RefusedError(554, "quota", about_address=False))
+@pytest.mark.parametrize("said", ["553 5.7.1 Sender address rejected", "450 4.2.1 Busy"])
+def test_if_the_server_refuses_us_the_run_stops_and_blames_no_one(store: Store, said: str) -> None:
+    other = READY._replace(key="parent:0043", address="other@chess.example")
+    add(store, other)
+    outbox = Outbox(RefusedError(said))
     with pytest.raises(RefusedError):
         send(store, outbox)
     assert outbox.emails == []
-    assert why(store) == "", "it didn't go out, and the address isn't to blame"
+    assert why(store) == why(store, other) == "", "both can go once the problem is fixed"
+    ready = sending.outlook(store, TODAY, NEWEST, SENDER).ready
+    assert [draft.key for draft in ready] == [other.key, READY.key], "the refused one goes last"
 
 
 def test_an_opt_out_is_for_good(store: Store) -> None:
@@ -186,11 +207,22 @@ def test_an_opt_out_covers_the_address_wherever_it_is_used(store: Store) -> None
 
 def test_an_answer_ends_the_outreach(store: Store) -> None:
     reply(store, Kind.QUESTION)
-    assert "They've answered" in why(store)
+    assert "They've been in touch" in why(store)
 
 
-def test_an_automatic_reply_does_not_count_as_an_answer(store: Store) -> None:
-    reply(store, Kind.AUTOMATIC)
+def test_what_looks_automatic_counts_until_the_owner_has_read_it(store: Store) -> None:
+    """Help desks and mailing tools put the same label on what people write."""
+    number = reply(store, Kind.AUTOMATIC)
+    assert "They've been in touch" in why(store)
+    store.finish_reply(number)
+    assert why(store) == ""
+
+
+def test_an_email_nobody_has_matched_holds_everything_back(store: Store) -> None:
+    number = reply(store, Kind.UNSORTED, organization="")
+    assert "isn't matched to anyone" in why(store)
+    assert send(store, Outbox()) == 0
+    store.finish_reply(number)
     assert why(store) == ""
 
 
@@ -220,7 +252,7 @@ def test_waits_if_any_group_in_it_has_filed_or_gone(
 
 def test_waits_for_fresh_irs_files(store: Store) -> None:
     assert "Run: filed-in-time fetch" in why(store, today=dt.date(2027, 2, 1))
-    reasons = sending.reasons_to_wait(READY, store, TODAY, None)
+    reasons = sending.reasons_to_wait(READY, store, TODAY, None, SENDER)
     assert reasons == [
         "No IRS files here, so someone may have filed since. Run: filed-in-time fetch"
     ]
@@ -267,9 +299,10 @@ def test_knows_who_is_due_a_reminder(store: Store) -> None:
     assert sending.due_a_reminder(store, dt.date.max) == {}, "it may not have gone out"
     store.finish_send("<1@x>", "sent")
     assert sending.due_a_reminder(store, DAY_20) == {}
-    assert sending.due_a_reminder(store, DAY_21) == {READY.key: TODAY}
-    reply(store, Kind.AUTOMATIC)
-    assert sending.due_a_reminder(store, dt.date.max), "an absence note isn't an answer"
+    (due,) = sending.due_a_reminder(store, DAY_21).values()
+    assert (due.organization, due.day, due.address) == (READY.key, TODAY, READY.address)
+    reply(store, Kind.AUTOMATIC, done=True)
+    assert sending.due_a_reminder(store, dt.date.max), "the owner saw it was an absence note"
     reply(store, Kind.WILL_FILE, 2)
     assert sending.due_a_reminder(store, dt.date.max) == {}
 
@@ -299,13 +332,18 @@ def answer_to(store: Store, address: str = "a@b.example") -> Draft:
 def test_an_answer_goes_out_in_the_same_thread(store: Store) -> None:
     draft = answer_to(store)
     assert why(store, draft, today=MAY) == "", "neither the deadline nor old files hold it back"
+    made_up = READY._replace(key=f"answer:{READY.key}:{reply(store, Kind.OTHER, 2)}")
+    store._connection.execute("UPDATE replies SET message_id = '<abc@localhost>' WHERE id = 2")
+    assert sending._answers(made_up, store) == "", "an ID we made up would mean nothing to them"
     outbox = Outbox()
     assert send(store, outbox) == 1, "the first message no longer goes, as they've answered"
     (email,) = outbox.emails
     assert (email["To"], email["In-Reply-To"]) == ("a@b.example", "<1@x>")
     (sent,) = store.sends()
     assert sent.organization == READY.key, "so a reply to it is matched too"
-    assert store.replies()[0].done
+    answered = store.reply(draft.reply_number)
+    assert answered
+    assert answered.done
 
 
 def test_an_answer_goes_only_to_the_address_that_wrote(store: Store) -> None:
@@ -323,6 +361,18 @@ def test_no_answer_to_an_organization_that_asked_us_to_stop(store: Store) -> Non
 
 
 # When something goes wrong
+
+
+def test_nobody_is_asked_about_a_message_that_may_still_be_on_its_way(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_nine_minutes = dt.datetime.fromisoformat(SENT_AT) + dt.timedelta(minutes=9)
+    monkeypatch.setattr("filed_in_time.sending._now", lambda: in_nine_minutes)
+    store.start_send(READY, "<1@x>")
+    sending.settle_unknown(store, READY, went_out=False)
+    sent = store.sent(READY.key)
+    assert sent
+    assert sent.state == "started"
 
 
 def test_the_owner_settles_whether_a_cut_off_message_went_out(store: Store) -> None:
@@ -376,14 +426,63 @@ def test_stops_everything_when_too_many_bounce(store: Store) -> None:
     assert why(store) == "", "the owner has looked at one"
 
 
-def test_keeps_to_the_daily_limit_across_runs(store: Store) -> None:
+def test_two_runs_at_once_keep_to_one_daily_limit(store: Store) -> None:
+    for number in range(4):
+        draft = READY._replace(key=f"parent:1{number:03d}")
+        assert store.start_send(draft, f"<{number}@x>", limit=3) is (number < 3)
+
+
+def test_one_message_that_cannot_be_made_does_not_stop_the_others(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = READY._replace(key="parent:0043", address="other@chess.example")
+    add(store, other)
+    compose = mail.compose
+
+    def picky(draft: Draft, *others: Any) -> EmailMessage:
+        if draft.key == READY.key:
+            raise ValueError("bad character")
+        return compose(draft, *others)
+
+    monkeypatch.setattr(mail, "compose", picky)
+    outbox = Outbox()
+    assert send(store, outbox) == 1
+    assert [email["To"] for email in outbox.emails] == [other.address]
+    assert store.sent(READY.key) is None
+
+
+def test_waits_for_the_owners_own_signature(store: Store) -> None:
+    unsigned = READY._replace(
+        key="parent:0043",
+        message=READY.message._replace(body=READY.message.body.replace(SENDER.name, "A friend")),
+    )
+    add(store, unsigned)
+    assert "isn't signed" in why(store, unsigned)
+
+
+def test_a_reminder_goes_only_where_the_first_message_went(store: Store) -> None:
+    store.start_send(READY, "<1@x>")
+    store.finish_send("<1@x>", "sent")
+    elsewhere = READY._replace(key=READY.key + REMINDER, address="other@chess.example")
+    add(store, elsewhere)
+    assert f"goes where the first message went: {READY.address}" in why(store, elsewhere, DAY_21)
+
+
+def test_keeps_to_the_daily_limit_across_runs(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
     others = [
         READY._replace(key=f"parent:1{n:03d}", address=f"desk{n}@chess.example") for n in range(4)
     ]
     add(store, *others)
     outbox, chosen = Outbox(), SETTINGS._replace(daily_limit=2)
-    tomorrow = TODAY + dt.timedelta(days=1)
-    for day, expected in ((TODAY, 2), (TODAY, 0), (tomorrow, 2)):
+    tomorrow = "2027-01-06T17:00:00+00:00"
+    for day, now, expected in (
+        (TODAY, SENT_AT, 2),
+        (TODAY, SENT_AT, 0),
+        (TODAY + dt.timedelta(days=1), tomorrow, 2),
+    ):
+        monkeypatch.setattr("filed_in_time.store._now", lambda now=now: now)
         sent = sending.send_all(
             store, outbox, others, SENDER, chosen, day, NEWEST, lambda text: None, lambda gap: None
         )
@@ -397,15 +496,15 @@ def test_a_web_form_is_left_to_the_owner(store: Store) -> None:
     add(store, form)
     outbox = Outbox()
     assert send(store, outbox) == 1
-    outlook = sending.outlook(store, TODAY, NEWEST)
+    outlook = sending.outlook(store, TODAY, NEWEST, SENDER)
     assert outlook.by_hand == [form]
-    assert sending.record_by_hand(store, form, TODAY, NEWEST) == []
+    assert sending.record_by_hand(store, form, TODAY, NEWEST, SENDER) == []
     assert "It went out on" in why(store, form)
 
 
 def test_sending_by_hand_follows_the_same_rules(store: Store) -> None:
     store.never_contact(READY.key, READY.address, "asked us to stop")
-    assert sending.record_by_hand(store, READY, TODAY, NEWEST)
+    assert sending.record_by_hand(store, READY, TODAY, NEWEST, SENDER)
     assert store.sends() == []
 
 
@@ -420,11 +519,27 @@ def test_looks_groups_up_in_the_newest_files(tmp_path: Path) -> None:
         store.save([READY._replace(subjects=(ONE, TWO, three))])
         assert sending.refresh_standings(tmp_path, store) == NEWEST
         standings = store.standings()
+    usual = STILL._replace(files="2026-12-24" + " 2026-12-07" * 4)
     assert standings == {
-        ONE.ein: STILL,
-        TWO.ein: STILL._replace(last_filed=Month(2025, 12)),
-        three.ein: STILL._replace(status=Status.FILED_SINCE),
+        ONE.ein: usual,
+        TWO.ein: usual._replace(last_filed=Month(2025, 12)),
+        three.ein: usual._replace(status=Status.FILED_SINCE),
     }
+
+
+@pytest.mark.parametrize("changed", [("2026-12-07", "2027-01-08"), ("2027-01-11", "2026-12-24")])
+def test_looks_again_when_either_irs_file_has_changed(
+    tmp_path: Path, changed: tuple[str, str]
+) -> None:
+    write_irs_files(tmp_path, now=[chapter(1)], last_filed={1: DECEMBER_2023})
+    with open_store(tmp_path) as store:
+        store.save([READY._replace(subjects=(ONE,))])
+        sending.refresh_standings(tmp_path, store)
+        write_irs_files(
+            tmp_path, now=[chapter(1)], last_filed={1: Month(2026, 12)}, published=changed
+        )
+        sending.refresh_standings(tmp_path, store)
+        assert store.standings()[ONE.ein].last_filed == Month(2026, 12)
 
 
 def test_a_drafted_message_records_who_it_is_about() -> None:

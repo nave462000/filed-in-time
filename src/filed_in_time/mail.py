@@ -12,7 +12,7 @@ import re
 import smtplib
 import ssl
 import tomllib
-from collections.abc import Iterable
+import urllib.parse
 from email.headerregistry import Address
 from email.message import EmailMessage
 from email.policy import SMTP
@@ -21,7 +21,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, NamedTuple, Protocol
 
-from filed_in_time.messages import Sender
+from filed_in_time.messages import Sender, is_email_address
 from filed_in_time.store import Draft
 
 PASSWORD_VARIABLE = "FILED_IN_TIME_MAIL_PASSWORD"  # noqa: S105
@@ -39,13 +39,17 @@ class MailError(Exception):
 
 
 class RefusedError(Exception):
-    """The mail server said no, so the message did not go out."""
+    """The mail server clearly said no, so the message did not go out."""
 
-    def __init__(self, code: int, text: str, about_address: bool) -> None:
-        super().__init__(f"{code} {text}")
-        self.about_address = about_address
-        """Whether it refused this one address. If not, it's refusing us."""
-        self.bad_address = about_address and code >= 500
+    def __init__(self, said: str) -> None:
+        super().__init__(said)
+        self.bad_address = _NO_SUCH_ADDRESS.match(said) is not None
+        """Whether the address itself is the problem. If not, the server is refusing us."""
+
+
+_NO_SUCH_ADDRESS = re.compile(r"5\d\d\s+5\.(1\.(1|2|3|6|10)|2\.1)\b")
+"""The codes for an address that doesn't exist or is closed (RFC 3463). Anything vaguer may be about
+our own settings or limits, and mustn't count against the person we're writing to."""
 
 
 class Settings(NamedTuple):
@@ -72,8 +76,15 @@ def load_settings(data_dir: Path) -> Settings:
         raise MailError(f"{path}: {error}") from None
     if settings.smtp_port not in (465, 587):
         raise MailError("smtp_port must be 465 or 587, the ones that encrypt the connection")
-    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[a-z]{2,}", settings.from_address, re.IGNORECASE):
+    if not is_email_address(settings.from_address):
         raise MailError("from_address must be one complete email address")
+    if not isinstance(settings.enabled, bool):
+        # In quotes, "false" would count as true.
+        raise MailError("enabled must be true or false, without quotes")
+    if type(settings.daily_limit) is not int:
+        raise MailError("daily_limit must be a whole number, without quotes")
+    if not settings.imap_host:
+        raise MailError("imap_host is missing. Without it, nobody would see a request to stop")
     return settings
 
 
@@ -114,11 +125,14 @@ def compose(
     email["Subject"] = draft.message.subject
     email["Date"] = format_datetime(dt.datetime.now(tz=dt.UTC))
     email["Message-ID"] = message_id
-    email["List-Unsubscribe"] = f"<mailto:{settings.from_address}?subject=stop>"
+    # The Unsubscribe button in a mail program sends a new email with this subject. The ID says
+    # which message it's about, even if that was forwarded to someone we don't know.
+    subject = urllib.parse.quote(f"stop {message_id.strip('<>')}")
+    email["List-Unsubscribe"] = f"<mailto:{settings.from_address}?subject={subject}>"
     if answers:
         email["In-Reply-To"] = answers
         email["References"] = answers
-    email.set_content(draft.message.body)
+    email.set_content(draft.message.body, cte="quoted-printable")
     # Keep each header on one line. Python would start long ones on the next, which is allowed, but
     # some mail software then loses the subject, or the Message-ID that replies are matched by.
     email.policy = SMTP.clone(max_line_length=250)
@@ -126,11 +140,11 @@ def compose(
 
 
 class Mailer(Protocol):
-    def send(self, email: EmailMessage) -> None:
-        """Hand over one email.
+    def send(self, address: str, email: bytes) -> None:
+        """Hand over one email for one address.
 
-        Raises RefusedError if the server said no. Any other error means nobody knows whether the
-        message went out.
+        Raises RefusedError if the server clearly said no. Any other error means nobody knows
+        whether the message went out.
         """
 
 
@@ -162,42 +176,92 @@ class SmtpMailer:
     ) -> None:
         self._server.close()
 
-    def send(self, email: EmailMessage) -> None:
+    def send(self, address: str, email: bytes) -> None:
         try:
-            self._server.send_message(email)
+            self._server.sendmail(self._settings.from_address, [address], email)
         except smtplib.SMTPRecipientsRefused as error:
-            code, text = next(iter(error.recipients.values()))
-            raise RefusedError(code, text.decode("utf-8", "replace"), about_address=True) from error
+            code, text = error.recipients[address]
+            raise RefusedError(_said(code, text)) from error
         except smtplib.SMTPResponseException as error:
-            said = error.smtp_error
-            shown = said.decode("utf-8", "replace") if isinstance(said, bytes) else said
-            raise RefusedError(error.smtp_code, shown, about_address=False) from error
+            # Once a server has the whole message, only a clear no means it didn't take it.
+            if isinstance(error, smtplib.SMTPDataError) and not 400 <= error.smtp_code < 600:
+                raise
+            raise RefusedError(_said(error.smtp_code, error.smtp_error)) from error
 
 
-def read_answers(
-    settings: Settings, password: str, since: dt.date, addresses: Iterable[str]
-) -> list[bytes]:
-    """Emails that answer ours, as they arrived. Nothing else in the mailbox is opened.
+def _said(code: int, text: bytes | str) -> str:
+    shown = text.decode("utf-8", "replace") if isinstance(text, bytes) else text
+    return f"{code} {' '.join(shown.split())}"
 
-    The server does the looking: for our mark in the headers or text, and for mail from the
-    addresses we wrote to. The mailbox is opened read-only, so nothing gets marked as read.
+
+class Arrived(NamedTuple):
+    """An email in the mailbox."""
+
+    place: str
+    """Which one it is, for one the server won't hand over."""
+    raw: bytes | None
+    """The email as it came, or None if the server refused to give it."""
+
+
+_MOST_EMAILS = 3_000
+_MOST_BYTES = 1_000_000
+
+
+def read_mailbox(settings: Settings, password: str, since: dt.date) -> list[Arrived]:
+    """Everything that has come in since a day, whatever folder it ended up in.
+
+    All of it, because no search can be trusted to find every request to stop: people write from
+    other addresses, in new threads, and mail programs move things. That's why the mailbox has to
+    be one that's only for this. Folders are opened read-only, so nothing gets marked as read.
     """
-    if not settings.imap_host:
-        raise MailError("data/mail.toml has no imap_host, so there's nowhere to look for replies")
-    mark = f"{MARK}@{settings.domain}"
-    searches = [f'HEADER References "{mark}"', f'HEADER In-Reply-To "{mark}"', f'TEXT "{mark}"']
-    searches += [f'FROM "{address}"' for address in addresses if '"' not in address]
-    found: dict[bytes, bytes] = {}
-    with imaplib.IMAP4_SSL(settings.imap_host, ssl_context=ssl.create_default_context()) as box:
+    # The server goes by the day in its own time zone, which can be a day before ours.
+    first_day = f"{since - dt.timedelta(days=2):%d-%b-%Y}"
+    context = ssl.create_default_context()
+    found: list[Arrived] = []
+    with imaplib.IMAP4_SSL(settings.imap_host, ssl_context=context, timeout=_TIMEOUT) as box:
         box.login(settings.user, password)
-        _checked(box.select("INBOX", readonly=True))
-        for search in searches:
-            (numbers, *_) = _checked(box.search(None, f"(SINCE {since:%d-%b-%Y} {search})"))
-            for number in (numbers or b"").split():
-                if number not in found:
-                    (part, *_) = _checked(box.fetch(number.decode(), "(BODY.PEEK[])"))
-                    found[number] = part[1] if isinstance(part, tuple) else b""
-    return list(found.values())
+        for folder in _folders(_checked(box.list())):
+            _checked(box.select(folder, readonly=True))
+            lines = _checked(box.uid("SEARCH", "SINCE", first_day))
+            numbers = b" ".join(filter(None, lines)).split()
+            if len(found) + len(numbers) > _MOST_EMAILS:
+                raise MailError(
+                    f"{settings.user} has more than {_MOST_EMAILS:,} emails since {first_day}. "
+                    "Use a mailbox that's only for this project"
+                )
+            for number in map(bytes.decode, numbers):
+                part = f"(BODY.PEEK[]<0.{_MOST_BYTES}>)"
+                status, answer = box.uid("FETCH", number, part)
+                # The answer can hold news about other emails too. Only text comes in a pair.
+                raw = next((item[1] for item in answer if isinstance(item, tuple)), None)
+                found.append(Arrived(f"{folder} {number}", raw if status == "OK" else None))
+    return found
+
+
+def _folders(listing: list[Any]) -> list[str]:
+    r"""The folders to read, from lines like (\HasNoChildren \Junk) "/" "Spam".
+
+    Sent mail is read as well, because it can show that a message that was cut off did go out.
+    """
+    lines = [re.fullmatch(r'\(([^)]*)\) (?:"[^"]*"|NIL) (.+)', _listed(line)) for line in listing]
+    flags = {line[2]: set(line[1].lower().split()) for line in lines if line}
+    skip = {r"\noselect", r"\nonexistent", r"\drafts"}
+    wanted = {name: marks for name, marks in flags.items() if not marks & skip}
+    # Gmail shows every email but spam and trash under All Mail, so the rest would be repeats.
+    everything = [name for name, marks in wanted.items() if r"\all" in marks]
+    if everything:
+        apart = [name for name, marks in wanted.items() if marks & {r"\junk", r"\trash"}]
+        return everything + apart
+    return list(wanted) or ["INBOX"]
+
+
+def _listed(line: Any) -> str:
+    """One line of the listing as text. A name with unusual characters comes separately."""
+    if isinstance(line, tuple):
+        head, name = (piece.decode("ascii", "replace") for piece in line)
+        escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+        return re.sub(r"\{\d+\}$", "", head) + f'"{escaped}"'
+    return line.decode("ascii", "replace") if isinstance(line, bytes) else ""
 
 
 def _checked(answer: tuple[str, list[Any]]) -> list[Any]:
