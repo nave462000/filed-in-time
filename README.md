@@ -73,7 +73,7 @@ status in 2023, 19% have had it restored.
 | 1. Find | Downloads the IRS files, applies the rule and checks it against last year | Done |
 | 2. Parents | Ranks parent organizations by the chapters they're likely to lose, and drafts an email to each | Done |
 | 3. Research | Looks for a current public contact for each group, with a source for every claim | Built, not yet run |
-| 4. Review | Shows the owner each draft beside its evidence, to approve, edit or reject | |
+| 4. Review | Shows the owner each draft beside its evidence, to approve, edit or reject | Done |
 | 5. Send | Sends approved messages only. Off by default | |
 | 6. Measure | Compares filing rates between groups told in February and groups told in April | |
 
@@ -105,9 +105,9 @@ IRS updates its files every month.
 ## Rules this project keeps
 
 - **A person approves every message**, for that exact text and recipient. Changing a word cancels
-  the approval.
+  the approval ([how that works](docs/review.md)).
 - **No tax advice from an AI model.** Filing instructions come from one fixed text with links to
-  irs.gov.
+  irs.gov ([read it](src/filed_in_time/filing_instructions.txt)).
 - **Messages never ask for money, logins or documents.** They say who is writing, that it isn't the
   IRS, and how to opt out.
 - **One message and at most one reminder.** Nothing more after a reply, an opt-out or a filing.
@@ -134,11 +134,13 @@ data file or secret has been committed. Run it before you push: this repository 
 | [`irs.py`](src/filed_in_time/irs.py) | Readers for the IRS files |
 | [`sources.py`](src/filed_in_time/sources.py), [`snapshot.py`](src/filed_in_time/snapshot.py) | Dated downloads, and the monthly copy needed to measure results |
 | [`report.py`](src/filed_in_time/report.py) | Totals |
-| [`parents.py`](src/filed_in_time/parents.py), [`outreach.py`](src/filed_in_time/outreach.py) | The parent ranking, and an email for each parent that's been researched |
+| [`parents.py`](src/filed_in_time/parents.py) | The ranking of parent organizations |
+| [`outreach.py`](src/filed_in_time/outreach.py) | Turns research into drafts |
 | [`messages.py`](src/filed_in_time/messages.py) | The fixed wording, and the checks every message has to pass |
 | [`research.py`](src/filed_in_time/research.py) | One bounded Claude call per group, with web search, page views and a fixed answer format |
 | [`survey.py`](src/filed_in_time/survey.py), [`pages.py`](src/filed_in_time/pages.py) | Runs the research within a budget, and checks every quote against its page |
-| [`store.py`](src/filed_in_time/store.py) | The private database of drafts, findings and spending |
+| [`store.py`](src/filed_in_time/store.py) | The private database, and the rules about approval |
+| [`review.py`](src/filed_in_time/review.py), [`review_pages.py`](src/filed_in_time/review_pages.py) | The page where the owner decides |
 
 ## License
 

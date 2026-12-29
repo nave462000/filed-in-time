@@ -100,6 +100,10 @@ _CLAIM = {
 ANSWER_FORMAT = {
     "type": "object",
     "properties": {
+        "name": {
+            "type": ["string", "null"],
+            "description": "The group's name as its own pages write it",
+        },
         "same_group": {**_TEXT, "enum": ["yes", "unsure", "no page found"]},
         "same_group_evidence": {"type": "array", "items": _CLAIM},
         "activity": {**_TEXT, "enum": ["active", "closed", "unknown"]},
@@ -134,6 +138,7 @@ ANSWER_FORMAT = {
         "summary": {**_TEXT, "description": "One or two sentences for the person checking"},
     },
     "required": [
+        "name",
         "same_group",
         "same_group_evidence",
         "activity",
@@ -168,15 +173,19 @@ class Target(NamedTuple):
     is_chapter: bool
     last_filed: Month
     due: dt.date
+    as_of: dt.date
+    """The date of the older of the two IRS files this comes from."""
 
     def to_json(self) -> str:
-        return json.dumps({**self._asdict(), "due": self.due.isoformat()})
+        dates = {"due": self.due.isoformat(), "as_of": self.as_of.isoformat()}
+        return json.dumps(self._asdict() | dates)
 
     @classmethod
     def from_json(cls, text: str) -> Target:
         values = json.loads(text)
         values["last_filed"] = Month(*values["last_filed"])
         values["due"] = dt.date.fromisoformat(values["due"])
+        values["as_of"] = dt.date.fromisoformat(values["as_of"])
         return cls(**values)
 
 
@@ -188,9 +197,10 @@ def find_targets(data_dir: Path, today: dt.date, due: dt.date, state: str) -> li
         for filing in irs.read_filings(epostcards.path)
         if today <= loss_deadline(filing.year_end).due == due
     }
-    active = [sources.latest(source, data_dir).path for source in sources.ACTIVE_LIST]
+    active = [sources.latest(source, data_dir) for source in sources.ACTIVE_LIST]
+    as_of = min(epostcards.published, *(file.published for file in active))
     targets = []
-    for group in irs.read_groups(active):
+    for group in irs.read_groups(file.path for file in active):
         filing = filings.get(group.ein)
         if filing and group.state == state and risk.assess(filing, group) is Status.AT_RISK:
             targets.append(
@@ -206,6 +216,7 @@ def find_targets(data_dir: Path, today: dt.date, due: dt.date, state: str) -> li
                     is_chapter=group.is_chapter,
                     last_filed=filing.year_end,
                     due=due,
+                    as_of=as_of,
                 )
             )
     return targets

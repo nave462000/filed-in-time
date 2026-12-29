@@ -18,6 +18,7 @@ def claim(text: str, url: str = "https://garden.example/about") -> dict[str, Any
 
 
 ANSWER: dict[str, Any] = {
+    "name": "Example Garden Club",
     "same_group": "yes",
     "same_group_evidence": [claim("Same town")],
     "activity": "active",
@@ -32,6 +33,7 @@ ANSWER: dict[str, Any] = {
     "summary": "Found it.",
 }
 NOT_FOUND: dict[str, Any] = {
+    "name": None,
     "same_group": "no page found",
     "same_group_evidence": [],
     "activity": "unknown",

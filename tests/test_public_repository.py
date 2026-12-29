@@ -35,8 +35,8 @@ def committed() -> list[Path]:
 def lines() -> list[tuple[str, str]]:
     found = []
     for path in committed():
-        if path.name == "uv.lock":
-            continue
+        if path.name == "uv.lock" or path.suffix == ".png":
+            continue  # Hashes and pixels look like all sorts of things. Look at images yourself.
         for number, line in enumerate(path.read_text("latin-1").splitlines(), 1):
             found.append((f"{path.relative_to(ROOT)}:{number}", line))
     return found

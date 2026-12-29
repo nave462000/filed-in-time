@@ -1,0 +1,167 @@
+"""The rules about approval, tested where they're enforced."""
+
+from __future__ import annotations
+
+import datetime as dt
+import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from made_up import MAY
+from test_messages import AS_OF, write
+
+from filed_in_time import messages
+from filed_in_time.messages import UNKNOWN_SENDER, Message, Sender
+from filed_in_time.store import ApprovalError, Draft, Evidence, Store, StoreError, open_store
+
+DRAFT = Draft(
+    key="parent:0042",
+    organization="Chess League",
+    recipient="Membership desk",
+    channel="email",
+    address="clubs@chess.example",
+    message=write(),
+    as_of=AS_OF,
+    due=MAY,
+    evidence=(
+        Evidence(
+            "A claim", "https://chess.example", AS_OF, "a quote", "2026-10", "found on the page"
+        ),
+    ),
+)
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[Store]:
+    with open_store(tmp_path) as opened:
+        opened.save([DRAFT])
+        yield opened
+
+
+def current(store: Store) -> Draft:
+    draft = store.draft(DRAFT.key)
+    assert draft
+    return draft
+
+
+def test_a_draft_comes_back_as_it_was_saved(store: Store) -> None:
+    assert store.drafts() == [DRAFT]
+
+
+def test_nothing_is_approved_to_begin_with(store: Store) -> None:
+    assert store.approved() == []
+
+
+def test_approval_covers_the_exact_draft(store: Store) -> None:
+    store.approve(DRAFT.key, DRAFT.fingerprint)
+    assert store.approved() == [DRAFT]
+
+
+@pytest.mark.parametrize(
+    ("address", "message"),
+    [
+        ("other@chess.example", DRAFT.message),
+        (DRAFT.address, DRAFT.message._replace(subject=DRAFT.message.subject + "!")),
+        (DRAFT.address, DRAFT.message._replace(body=DRAFT.message.body.replace("Hello", "Hi"))),
+    ],
+)
+def test_changing_anything_cancels_the_approval(
+    store: Store, address: str, message: Message
+) -> None:
+    store.approve(DRAFT.key, DRAFT.fingerprint)
+    store.edit(DRAFT.key, address, message)
+    assert store.decision(current(store)) is None
+    assert store.approved() == []
+
+
+def test_even_a_change_made_behind_the_programs_back_cancels_it(tmp_path: Path) -> None:
+    with open_store(tmp_path) as store:
+        store.save([DRAFT])
+        store.approve(DRAFT.key, DRAFT.fingerprint)
+    with sqlite3.connect(tmp_path / "filed-in-time.sqlite3") as raw:
+        raw.execute("UPDATE drafts SET address = 'someone@else.example'")
+    with open_store(tmp_path) as store:
+        assert store.approved() == []
+
+
+def test_a_draft_that_changed_while_it_was_being_read_is_not_approved(store: Store) -> None:
+    store.edit(DRAFT.key, "other@chess.example", DRAFT.message)
+    with pytest.raises(ApprovalError, match="changed since you opened it"):
+        store.approve(DRAFT.key, DRAFT.fingerprint)
+    assert store.approved() == []
+
+
+@pytest.mark.parametrize(
+    ("address", "message", "reason"),
+    [
+        ("clubs@chess.example", Message("Hi", "Just a note."), "how to opt out"),
+        ("clubs@chess.example, press@news.example", DRAFT.message, "one complete address"),
+        ("", DRAFT.message, "one complete address"),
+    ],
+)
+def test_a_draft_with_a_problem_cannot_be_approved(
+    store: Store, address: str, message: Message, reason: str
+) -> None:
+    store.edit(DRAFT.key, address, message)
+    with pytest.raises(ApprovalError, match=reason):
+        store.approve(DRAFT.key, current(store).fingerprint)
+    assert store.approved() == []
+
+
+def test_new_filing_instructions_take_back_every_earlier_approval(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the IRS changes its rules, a message approved before that mustn't go out."""
+    store.approve(DRAFT.key, DRAFT.fingerprint)
+    monkeypatch.setattr(messages, "INSTRUCTIONS", "HOW TO FILE\n\nA newer, reviewed text.")
+    assert store.approved() == []
+
+
+def test_the_latest_decision_counts(store: Store) -> None:
+    store.approve(DRAFT.key, DRAFT.fingerprint)
+    store.reject(DRAFT.key, "Wrong contact")
+    assert store.approved() == []
+    decision = store.decision(DRAFT)
+    assert decision
+    assert (decision.verdict, decision.reason) == ("rejected", "Wrong contact")
+
+
+@pytest.mark.parametrize(
+    "change", ["UPDATE decisions SET verdict = 'approved'", "DELETE FROM decisions"]
+)
+def test_the_record_of_decisions_cannot_be_rewritten(tmp_path: Path, change: str) -> None:
+    with open_store(tmp_path) as store:
+        store.save([DRAFT])
+        store.reject(DRAFT.key, "Wrong group")
+    with (
+        sqlite3.connect(tmp_path / "filed-in-time.sqlite3") as raw,
+        pytest.raises(sqlite3.IntegrityError, match="a decision can't be"),
+    ):
+        raw.execute(change)
+
+
+def test_new_drafts_never_replace_one_the_owner_has_decided_on(store: Store) -> None:
+    store.approve(DRAFT.key, DRAFT.fingerprint)
+    newer = DRAFT._replace(address="new@chess.example", as_of=dt.date(2027, 1, 7))
+    assert store.save([newer]) == 1
+    assert store.drafts() == [DRAFT]
+
+
+def test_signing_fills_in_every_missing_sender(store: Store) -> None:
+    unsigned = DRAFT._replace(
+        key="parent:0043",
+        message=DRAFT.message._replace(body="\n".join(UNKNOWN_SENDER)),
+    )
+    store.save([unsigned])
+    store.sign(Sender("Pat Example", "1 Example Street"))
+    signed = store.draft("parent:0043")
+    assert signed
+    assert signed.message.body == "Pat Example\n1 Example Street"
+
+
+def test_refuses_a_database_from_another_version(tmp_path: Path) -> None:
+    with sqlite3.connect(tmp_path / "filed-in-time.sqlite3") as raw:
+        raw.execute("CREATE TABLE drafts (id INTEGER)")
+    with pytest.raises(StoreError, match="another version"), open_store(tmp_path):
+        pass

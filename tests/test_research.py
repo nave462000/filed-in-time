@@ -24,6 +24,7 @@ TARGET = Target(
     is_chapter=False,
     last_filed=Month(2023, 12),
     due=MAY,
+    as_of=dt.date(2026, 12, 7),
 )
 
 

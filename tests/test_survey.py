@@ -41,6 +41,22 @@ def test_saves_each_answer_with_what_the_pages_really_say(store: Store) -> None:
     assert store.spent() == pytest.approx(0.06)
 
 
+def test_a_contact_form_only_has_to_open(store: Store) -> None:
+    form = {**ANSWER["contact"], "kind": "web form", "value": "https://garden.example/contact"}
+    run(store, FakeClaude(final({**ANSWER, "contact": form})), count=1)
+    assert store.findings()[0].page_checks["contact"] == PageCheck.OPENS
+    assert "| Usable contacts | 1 | 0 | 0 |" in survey.totals_to_markdown(store)
+
+
+def test_a_contact_form_that_does_not_open_is_flagged(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(url: str) -> str:
+        raise pages.PageError("404")
+
+    monkeypatch.setattr(pages, "read_page", broken)
+    form = {**ANSWER["contact"], "kind": "web form", "value": "https://garden.example/contact"}
+    assert survey.check_pages({**ANSWER, "contact": form})["contact"] == PageCheck.UNREADABLE
+
+
 def test_stops_before_the_budget_not_after_it(store: Store) -> None:
     claude = FakeClaude(*[final(NOT_FOUND)] * 10)
     said = run(store, claude, budget=1.08)

@@ -20,6 +20,7 @@ _MAX_BYTES = 3_000_000
 
 class PageCheck(StrEnum):
     FOUND = "found on the page"
+    OPENS = "the page opens"
     MISSING = "not found on the page"
     UNREADABLE = "couldn't read the page"
 

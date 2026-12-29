@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import os
 import sys
@@ -16,12 +17,13 @@ from filed_in_time import (
     parents,
     report,
     research,
+    review,
     snapshot,
     sources,
     survey,
 )
 from filed_in_time.deadlines import loss_deadline
-from filed_in_time.store import open_store
+from filed_in_time.store import Draft, StoreError, open_store
 
 _EXPECTED = (
     sources.DownloadError,
@@ -29,6 +31,7 @@ _EXPECTED = (
     irs.FormatError,
     outreach.NotesError,
     survey.BudgetError,
+    StoreError,
 )
 
 
@@ -98,11 +101,18 @@ def _parser() -> argparse.ArgumentParser:
         default=5.00,
         help="stop before the total ever spent passes this many dollars (default: 5)",
     )
-    study.add_argument("--totals", action="store_true", help="only print totals. Names no one")
+    results = study.add_mutually_exclusive_group()
+    results.add_argument("--totals", action="store_true", help="only print totals. Names no one")
+    results.add_argument(
+        "--draft", action="store_true", help="only write a message to each group with a contact"
+    )
     study.set_defaults(run=_research)
 
-    drafts = commands.add_parser("drafts", help="print every draft with its evidence. Private")
-    drafts.set_defaults(run=_drafts)
+    page = commands.add_parser(
+        "review", help="open a page on this computer to read drafts and approve or reject them"
+    )
+    page.add_argument("--port", type=int, default=8642, help="(default: 8642)")
+    page.set_defaults(run=_review)
     return parser
 
 
@@ -136,7 +146,7 @@ def _report(args: argparse.Namespace) -> None:
 
 
 def _parents(args: argparse.Namespace) -> None:
-    research = outreach.load_notes(args.data_dir) if args.draft else []
+    notes = outreach.load_notes(args.data_dir) if args.draft else []
     ranking = parents.rank(args.data_dir, args.today, args.until)
     if args.totals:
         print(parents.totals_to_markdown(ranking, args.today, args.until, args.top), end="")
@@ -144,13 +154,27 @@ def _parents(args: argparse.Namespace) -> None:
     if not args.draft:
         print(parents.to_text(ranking, args.top), end="")
         return
-    drafts = outreach.draft(ranking, research, messages.load_sender(args.data_dir))
-    with open_store(args.data_dir) as store:
-        store.save(drafts)
-    print(f"{len(drafts)} drafts saved. Read them with: filed-in-time drafts")
+    _save(args.data_dir, outreach.draft_parents(ranking, notes, _sender(args)))
+
+
+def _sender(args: argparse.Namespace) -> messages.Sender:
+    return messages.load_sender(args.data_dir)
+
+
+def _save(data_dir: Path, drafts: list[Draft]) -> None:
+    with open_store(data_dir) as store:
+        kept = store.save(drafts)
+    print(f"{len(drafts) - kept} drafts saved. Read them with: filed-in-time review")
+    if kept:
+        print(f"{kept} left alone, because you've edited them or decided on them.")
 
 
 def _research(args: argparse.Namespace) -> None:
+    if args.draft:
+        with open_store(args.data_dir) as store:
+            findings = store.findings()
+        _save(args.data_dir, outreach.draft_groups(findings, _sender(args)))
+        return
     with open_store(args.data_dir) as store:
         if args.totals:
             print(survey.totals_to_markdown(store), end="")
@@ -171,14 +195,10 @@ def _research(args: argparse.Namespace) -> None:
             sys.exit(f"filed-in-time: Claude API: {error}")
 
 
-def _drafts(args: argparse.Namespace) -> None:
-    with open_store(args.data_dir) as store:
-        for draft in store.drafts():
-            print(f"{'=' * 80}\nTo:      {draft.recipient}, {draft.organization}")
-            print(f"By:      {draft.channel}: {draft.address}")
-            print(f"Subject: {draft.message.subject}\n\n{draft.message.body}")
-            for item in draft.evidence:
-                print(f"Evidence: {item.claim}\n  {item.source_url} (checked {item.checked_on})")
-            for problem in messages.problems(draft.message, draft.as_of):
-                print(f"Not ready: {problem}")
-            print()
+def _review(args: argparse.Namespace) -> None:
+    with open_store(args.data_dir):
+        pass  # Report a problem with the database here, not on the page.
+    server = review.make_server(args.data_dir, args.port)
+    print(f"Open http://127.0.0.1:{server.server_port}/ and press Ctrl+C here when done.")
+    with contextlib.suppress(KeyboardInterrupt):
+        server.serve_forever()

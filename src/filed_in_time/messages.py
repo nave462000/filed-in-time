@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
 import re
 import tomllib
 from collections import Counter
@@ -19,6 +20,7 @@ from typing import NamedTuple
 from filed_in_time.deadlines import Month, loss_deadline
 from filed_in_time.parents import Parent
 from filed_in_time.report import BACKTEST_LAST_FILED
+from filed_in_time.research import Target
 from filed_in_time.risk import AtRisk
 
 INSTRUCTIONS = (
@@ -56,6 +58,11 @@ def load_sender(data_dir: Path) -> Sender:
         return UNKNOWN_SENDER
     values = tomllib.loads(path.read_text("utf-8"))
     return Sender(values["name"].strip(), values["postal_address"].strip())
+
+
+def save_sender(data_dir: Path, sender: Sender) -> None:
+    lines = [f"{key} = {json.dumps(value)}" for key, value in sender._asdict().items()]
+    (data_dir / "sender.toml").write_text("\n".join(lines) + "\n", "utf-8")
 
 
 HOW_CHAPTERS_FILE = {
@@ -138,6 +145,58 @@ def to_parent(
     )
 
 
+def to_group(target: Target, name: str, found_on: str, sender: Sender) -> Message:
+    """One email to one group, at an address found on the site `found_on`."""
+    due = _long(target.due)
+    place = f"{target.city.title()}, {target.state}"
+    ein = f"{target.ein[:2]}-{target.ein[2:]}"
+    parts = [
+        "Hello,",
+        f"{name} (EIN {ein}, {place}) is on course to lose its federal tax-exempt status on {due}, "
+        "because the IRS has no recent yearly filing from it. The last one on file is for "
+        f"{_year(target.last_filed)}. That's what public IRS files show as of "
+        f"{_long(target.as_of)}.",
+        "One filing before that date is enough to stop this. After that, the group would have to "
+        "apply to the IRS again and pay a fee.",
+        "If someone else handles the group's paperwork, could you pass this on to them?",
+        INSTRUCTIONS,
+        _who_we_are("your group", sender, target.as_of, f"We found this address on {found_on}."),
+    ]
+    subject = f"{name} could lose its tax-exempt status on {due}"
+    return Message(subject, "\n\n".join(parts) + "\n")
+
+
+_SMALL_WORDS = {"a", "an", "and", "at", "for", "in", "of", "on", "or", "the", "to", "with"}
+_INITIALS = {
+    "PTA",
+    "PTO",
+    "VFW",
+    "USA",
+    "US",
+    "YMCA",
+    "YWCA",
+    "LGBTQ",
+    "II",
+    "III",
+    "IV",
+    "SF",
+    "LA",
+}
+
+
+def tidy_name(name: str) -> str:
+    """The IRS writes names in capitals. This is a first guess at how the group would."""
+    words = []
+    for word in name.split():
+        if word in _INITIALS:
+            words.append(word)
+        elif word.lower() in _SMALL_WORDS and words:
+            words.append(word.lower())
+        else:
+            words.append(word.capitalize())
+    return " ".join(words)
+
+
 def _deadlines(listed: Sequence[AtRisk]) -> str:
     """When they're due, with a count for each date if there are several."""
     counts = sorted(Counter(chapter.due for chapter in listed).items())
@@ -166,14 +225,15 @@ def _patterns(parent: Parent, chapters: str) -> list[str]:
     return [" ".join(found)] if found else []
 
 
-def _who_we_are(subject: str, sender: Sender, as_of: dt.date) -> str:
+def _who_we_are(subject: str, sender: Sender, as_of: dt.date, source: str = "") -> str:
+    found = f"We found {subject} in public IRS files dated {_long(as_of)}."
     return (
         "WHO WE ARE\n\n"
         "Filed in Time is an independent, open-source project that looks for small nonprofits "
         f"about to lose their status for not filing: {PROJECT_URL}\n"
         f"{NOT_THE_IRS} {NEVER_ASKS}\n\n"
-        f"We found {subject} in public IRS files dated {_long(as_of)}. New filings take weeks to "
-        "show up there, so please ignore this if it's already done.\n\n"
+        f"{' '.join(filter(None, [found, source]))} New filings take weeks to show up in those "
+        "files, so please ignore this if it's already done.\n\n"
         f"{OPT_OUT}\n\n"
         f"{sender.name}\n{sender.postal_address}"
     )
@@ -239,9 +299,11 @@ def problems(message: Message, as_of: dt.date) -> list[str]:
     return found
 
 
+def fingerprint(channel: str, address: str, message: Message) -> str:
+    """Identifies one exact text to one exact recipient. Change either and it's different."""
+    exact = json.dumps([channel, address, message.subject, message.body])
+    return hashlib.sha256(exact.encode("utf-8")).hexdigest()
+
+
 def _requests(body: str) -> Sequence[str]:
     return [match.group() for match in _ASKS_FOR.finditer(body)]
-
-
-def fingerprint(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()

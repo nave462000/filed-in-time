@@ -95,7 +95,8 @@ def check_pages(answer: dict[str, Any]) -> dict[str, Any]:
     if contact and contact["kind"] in ("email", "phone"):
         checks["contact"] = pages.check(contact["evidence"]["url"], contact["value"])
     elif contact:
-        checks["contact"] = pages.check(contact["value"], "")  # Does the page open at all?
+        opens = pages.check(contact["value"], "") is PageCheck.FOUND
+        checks["contact"] = PageCheck.OPENS if opens else PageCheck.UNREADABLE
     return checks
 
 
@@ -181,7 +182,8 @@ def _why_not(finding: Finding) -> str:
 
 
 def _checked(label: str, counts: Counter[str]) -> str:
-    cells = (counts[PageCheck.FOUND], counts[PageCheck.MISSING], counts[PageCheck.UNREADABLE])
+    good = counts[PageCheck.FOUND] + counts[PageCheck.OPENS]
+    cells = (good, counts[PageCheck.MISSING], counts[PageCheck.UNREADABLE])
     return f"| {label} | {' | '.join(map(str, cells))} |"
 
 

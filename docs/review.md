@@ -1,0 +1,57 @@
+# Reviewing drafts
+
+`filed-in-time review` opens a page on your own computer. It shows each draft beside the evidence
+for it, and you approve, edit or reject it. Nothing can be sent from it. Sending doesn't exist yet.
+
+![A draft beside its evidence. Everything shown is made up.](images/review-page.png)
+
+## What approval means
+
+Approval covers one exact text to one exact address. It's stored as a fingerprint of both, so
+changing a single character of either cancels it. Nobody has to remember to cancel anything, and
+it holds even if someone edits the database directly.
+
+[`Store.approved()`](../src/filed_in_time/store.py) is the only place sending code may get messages
+from. It returns a draft only if all of these hold:
+
+- the owner's latest decision on it was to approve
+- that decision was about this exact text and address
+- it still passes [every check](../src/filed_in_time/messages.py): who we are, that we aren't the
+  IRS, the date of the data, how to opt out, reviewed filing instructions word for word, links only
+  to irs.gov and this project, no blanks left, no requests for money, logins or documents
+
+So if the IRS changes its rules and the filing instructions are updated, every earlier approval
+stops counting. [The tests](../tests/test_store.py) cover each of these.
+
+Decisions are only ever added. The database refuses to change or delete one. New drafts never
+replace one the owner has edited or decided on.
+
+## Where the drafts come from
+
+```bash
+filed-in-time parents --draft
+```
+
+```bash
+filed-in-time research --draft
+```
+
+```bash
+filed-in-time review
+```
+
+The first writes to [parent organizations](parents.md), the second to groups with a
+[usable contact](research.md). The page asks once for the sender's name and postal address. They go
+at the end of every message, and nothing can be approved without them.
+
+The Research tab lists every result, for checking 30 of them by hand.
+
+## Keeping it private
+
+The page shows contact details, so it's closed to everything but this computer:
+
+- It listens only on 127.0.0.1, and only answers under that name, so another website can't point
+  its own name at it.
+- Every change needs a token that only the page itself has, so another website can't press Approve.
+- All text is escaped and scripts are blocked. Much of what's shown came from the web.
+- It keeps no log.
