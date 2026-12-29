@@ -24,7 +24,7 @@ from filed_in_time.deadlines import Month
 _MAX_UNREADABLE = 1 / 10_000
 """Above this share of bad rows, assume the IRS changed the format and stop."""
 
-_ENCODING = "latin-1"
+ENCODING = "latin-1"
 
 
 class FormatError(Exception):
@@ -108,7 +108,7 @@ def read_filings(path: Path, count: RowCount | None = None) -> Iterator[Filing]:
             raise ValueError
         return Filing(_ein(row[0]), int(row[1]), _year_end(row[6]), row[4] == "T", _website(row[7]))
 
-    return _read(_pipe_rows(path), make, path, count)
+    return _read(_pipe_rows(path), make, path.name, count)
 
 
 def read_revocations(path: Path, count: RowCount | None = None) -> Iterator[Revocation]:
@@ -119,7 +119,7 @@ def read_revocations(path: Path, count: RowCount | None = None) -> Iterator[Revo
             raise ValueError
         return Revocation(_ein(row[0]), _revocation_date(row[9]), row[11] != "")
 
-    return _read(_pipe_rows(path), make, path, count)
+    return _read(_pipe_rows(path), make, path.name, count)
 
 
 def read_groups(paths: Iterable[Path], count: RowCount | None = None) -> Iterator[Group]:
@@ -128,18 +128,21 @@ def read_groups(paths: Iterable[Path], count: RowCount | None = None) -> Iterato
     The archive drops leading zeros and writes "NA" for a blank. Both come out the same here.
     """
     for path in paths:
-        yield from _read_group_file(path, count)
+        with path.open(encoding=ENCODING, newline="") as file:
+            yield from read_group_rows(file, path.name, count)
 
 
-def _read_group_file(path: Path, count: RowCount | None) -> Iterator[Group]:
-    with path.open(encoding=_ENCODING, newline="") as file:
-        rows = csv.reader(file)
-        header = next(rows, [])
-        missing = [name for name in _GROUP_COLUMNS if name not in header]
-        if missing:
-            raise FormatError(f"{path.name}: no column named {', '.join(missing)}")
-        pick = itemgetter(*map(header.index, _GROUP_COLUMNS))
-        yield from _read(rows, lambda row: _group(*pick(row)), path, count)
+def read_group_rows(
+    file: Iterable[str], name: str, count: RowCount | None = None
+) -> Iterator[Group]:
+    """Read one file of the active list, a line at a time. `name` is for error messages."""
+    rows = csv.reader(file)
+    header = next(rows, [])
+    missing = [column for column in _GROUP_COLUMNS if column not in header]
+    if missing:
+        raise FormatError(f"{name}: no column named {', '.join(missing)}")
+    pick = itemgetter(*map(header.index, _GROUP_COLUMNS))
+    yield from _read(rows, lambda row: _group(*pick(row)), name, count)
 
 
 _GROUP_COLUMNS = (
@@ -186,7 +189,7 @@ def _group(
 
 
 def _read(
-    rows: Iterable[Row], make: Callable[[Row], Record], path: Path, count: RowCount | None
+    rows: Iterable[Row], make: Callable[[Row], Record], name: str, count: RowCount | None
 ) -> Iterator[Record]:
     read = unreadable = 0
     for row in rows:
@@ -198,9 +201,7 @@ def _read(
         read += 1
         yield record
     if unreadable > read * _MAX_UNREADABLE:
-        raise FormatError(
-            f"{path.name}: {unreadable:,} rows of {read + unreadable:,} are unreadable"
-        )
+        raise FormatError(f"{name}: {unreadable:,} rows of {read + unreadable:,} are unreadable")
     if count is not None:
         count.read += read
         count.unreadable += unreadable
@@ -213,7 +214,7 @@ def _pipe_rows(path: Path) -> Iterator[Row]:
         if len(names) != 1:
             raise FormatError(f"{path.name}: expected one file inside, found {len(names)}")
         with archive.open(names[0]) as raw:
-            for line in io.TextIOWrapper(raw, _ENCODING, newline="\n"):
+            for line in io.TextIOWrapper(raw, ENCODING, newline="\n"):
                 stripped = line.rstrip("\r\n")
                 if stripped:  # The files open and close with blank lines.
                     yield stripped.split("|")

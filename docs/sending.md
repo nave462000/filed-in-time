@@ -16,8 +16,9 @@ message leaves ([the code](../src/filed_in_time/sending.py),
 | They haven't answered | Any reply ends our outreach, by email or otherwise. An out-of-office note doesn't count |
 | They haven't asked us to stop | That covers the organization and the address, for good |
 | The address works | One that bounces, or that the mail server refuses for good, is never tried again |
-| It's still true | Every group in the message has to stand the same way in the newest IRS files, and those can't be older than 45 days |
+| It's still true | Every group in the message has to stand the same way in the newest IRS files, and neither those nor the message can be more than 45 days old |
 | It isn't too late | The first deadline it mentions is still ahead |
+| The test allows it | Single groups hear from us only when [the test plan](test-plan.md) says so |
 | Not too many have failed | If 3 or more messages don't arrive, and that's over 1 in 20, everything stops until the owner has looked |
 
 An answer to someone who wrote to us is a different thing. It needs approval like the rest, and can
@@ -80,6 +81,10 @@ filed-in-time send --now
 
 Messages for a web form are for you to paste in and send. Then press "I've sent this myself" on the
 review page, so the same rules apply to them.
+
+**If a message has to wait because its facts have changed,** `--draft` writes it again from the newest
+files. Add `--replace` to do that even for ones you've edited or approved, which then need your
+approval again.
 
 After three weeks, this drafts one reminder to each parent organization that hasn't answered.
 `research --remind` does the same for single groups. You approve reminders like everything else:

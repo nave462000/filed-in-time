@@ -12,6 +12,8 @@ ignores, and keeps each version in a folder named for the day it was published.
 | [Active list](https://www.irs.gov/charities-non-profits/exempt-organizations-business-master-file-extract-eo-bmf) (EO Business Master File) | Every nonprofit the IRS counts as active, in four regional files | EIN, state, group number, affiliation, filing code, tax period, ruling date |
 | [Archived active list](https://nccsdata.s3.us-east-1.amazonaws.com/raw/bmf/2026-01-BMF.csv) | The same list as it stood in January 2026, kept by the Urban Institute's National Center for Charitable Statistics | Same as above |
 
+`filed-in-time pace` also reads that archive's lists for other months, without keeping a copy.
+
 The first and third also hold officers' names and home addresses. The readers in
 [`irs.py`](../src/filed_in_time/irs.py) never load those columns, and the tests plant marked
 names and addresses in the made-up files to check that none gets out.

@@ -125,7 +125,7 @@ def draft_groups(
     drafts = []
     for finding in findings:
         target, contact = finding.target, finding.answer["contact"]
-        if not survey.is_usable(finding.answer) or contact["kind"] not in ("email", "web form"):
+        if not survey.can_be_written_to(finding.answer):
             continue
         standing = standings.get(target.ein)
         if not standing or (standing.status, standing.last_filed) != (
