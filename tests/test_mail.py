@@ -49,6 +49,7 @@ def test_sending_is_off_unless_the_owner_turns_it_on(tmp_path: Path) -> None:
         ("smtp_port = 465", 'smtp_port = 465\nenabled = "false"', "without quotes"),
         ("smtp_port = 465", 'smtp_port = 465\ndaily_limit = "20"', "without quotes"),
         ("smtp_port = 465", "smtp_port = 465\ndaily_limit = true", "whole number"),
+        ("smtp_port = 465", 'smtp_port = 465\nskip_folders = "Board"', "must be a list"),
     ],
 )
 def test_unsafe_or_incomplete_settings_are_refused(
@@ -174,8 +175,8 @@ SINCE = dt.date(2027, 1, 5)
 NOON = dt.datetime(2027, 1, 5, 12, tzinfo=dt.UTC)
 
 
-def read() -> list[bytes | None]:
-    return [email.raw for email in mail.read_mailbox(SETTINGS, "secret", SINCE)]
+def read(settings: Settings = SETTINGS) -> list[bytes | None]:
+    return [email.raw for email in mail.read_mailbox(settings, "secret", SINCE, {})]
 
 
 def test_reads_every_folder_but_drafts_and_changes_nothing(servers: MailServers) -> None:
@@ -218,9 +219,7 @@ def test_one_email_the_server_will_not_give_does_not_hide_the_rest(servers: Mail
     servers.imap.put(b"broken", NOON)
     servers.imap.put(b"stop", NOON)
     servers.imap.withheld = {1}
-    broken, fine = mail.read_mailbox(SETTINGS, "secret", SINCE)
-    assert broken == ('"INBOX" 1', None)
-    assert fine.raw == b"stop"
+    assert read() == [None, b"stop"]
 
 
 @pytest.mark.parametrize("command", ["LIST", "EXAMINE", "SEARCH"])
@@ -231,14 +230,47 @@ def test_a_refusal_never_passes_for_an_empty_mailbox(servers: MailServers, comma
         read()
 
 
-def test_refuses_a_mailbox_with_a_lot_of_other_mail(
-    servers: MailServers, monkeypatch: pytest.MonkeyPatch
+def fetched(servers: MailServers) -> int:
+    count = sum("FETCH" in line for line in servers.imap.log)
+    servers.imap.log.clear()
+    return count
+
+
+def test_reads_each_email_only_once(servers: MailServers) -> None:
+    """Otherwise every run would take longer than the last, our own sent copies included."""
+    for number in range(3):
+        servers.imap.put(b"%d" % number, NOON)
+    *_, last = mail.read_mailbox(SETTINGS, "secret", SINCE, {})
+    assert (last.folder, last.numbering, last.number) == ('"INBOX"', "1", 3)
+    fetched(servers)
+    before = {last.folder: (last.numbering, last.number)}
+    assert list(mail.read_mailbox(SETTINGS, "secret", SINCE, before)) == []
+    servers.imap.put(b"new", NOON)
+    (new,) = mail.read_mailbox(SETTINGS, "secret", SINCE, before)
+    assert (new.number, new.raw) == (4, b"new")
+    assert fetched(servers) == 1
+
+
+@pytest.mark.parametrize("numbering", [2, None])
+def test_starts_over_when_it_cannot_tell_what_it_has_read(
+    servers: MailServers, numbering: int | None
 ) -> None:
-    monkeypatch.setattr(mail, "_MOST_EMAILS", 2)
-    for _ in range(3):
-        servers.imap.put(b"newsletter", NOON)
-    with pytest.raises(MailError, match="only for this project"):
+    servers.imap.put(b"stop", NOON)
+    servers.imap.numbering = numbering
+    before = {'"INBOX"': ("1" if numbering else "", 1)}
+    (email,) = mail.read_mailbox(SETTINGS, "secret", SINCE, before)
+    assert email.raw == b"stop"
+
+
+def test_names_a_folder_that_cannot_be_opened_and_lets_the_owner_skip_it(
+    servers: MailServers,
+) -> None:
+    servers.imap.put(b"stop", NOON)
+    servers.imap.put(b"theirs", NOON, "Shared/Board")
+    servers.imap.closed = {"Shared/Board"}
+    with pytest.raises(mail.READ_ERROR, match=r"folder Shared/Board, .* skip_folders"):
         read()
+    assert read(SETTINGS._replace(skip_folders=["Shared/Board"])) == [b"stop"]
 
 
 def test_understands_folder_names_with_unusual_characters() -> None:

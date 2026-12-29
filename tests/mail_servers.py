@@ -97,6 +97,10 @@ class ImapServer(_Server):
         self.interrupts = False
         """Whether news about another email comes before each one, as when a phone opens it."""
         self.refuses = ""
+        self.closed: set[str] = set()
+        """Folders it lists but won't open."""
+        self.numbering: int | None = 1
+        """Changes if the server starts to number emails anew. Some servers don't say."""
         self.log: list[str] = []
         super().__init__(certificate, key)
 
@@ -121,11 +125,23 @@ class ImapServer(_Server):
                     listed = f'* LIST (\\HasNoChildren {self.flags.get(key, "")}) "/" "{key}"\r\n'
                     client.sendall(listed.encode())
             elif name in ("SELECT", "EXAMINE"):
-                folder = self.folders[command.split(" ", 1)[1].strip('"')]
+                opened = command.split(" ", 1)[1].strip('"')
+                if opened in self.closed:
+                    client.sendall(f"{tag} NO permission denied\r\n".encode())
+                    continue
+                folder = self.folders[opened]
                 client.sendall(f"* {len(folder)} EXISTS\r\n".encode())
+                if self.numbering is not None:
+                    client.sendall(f"* OK [UIDVALIDITY {self.numbering}] ok\r\n".encode())
             elif name == "SEARCH":
                 since = dt.datetime.strptime(command.split()[-1], "%d-%b-%Y").date()  # noqa: DTZ007
-                hits = [n for n, (when, _) in enumerate(folder, 1) if when.date() >= since]
+                # "7:*" means from 7 to the last one or, if that has a lower number, the reverse.
+                first = min(int(command.split()[3].removesuffix(":*")), len(folder))
+                hits = [
+                    number
+                    for number, (when, _) in enumerate(folder, 1)
+                    if when.date() >= since and number >= first
+                ]
                 for start in range(0, max(1, len(hits)), 2):  # A server may split its answer.
                     some = " ".join(map(str, hits[start : start + 2]))
                     client.sendall(f"* SEARCH {some}".rstrip().encode() + b"\r\n")

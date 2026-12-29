@@ -13,6 +13,7 @@ import smtplib
 import ssl
 import tomllib
 import urllib.parse
+from collections.abc import Iterator, Mapping, Sequence
 from email.headerregistry import Address
 from email.message import EmailMessage
 from email.policy import SMTP
@@ -60,10 +61,15 @@ class Settings(NamedTuple):
     imap_host: str = ""
     enabled: bool = False
     daily_limit: int = 20
+    skip_folders: Sequence[str] = ()
 
     @property
     def domain(self) -> str:
         return self.from_address.rpartition("@")[2]
+
+    @property
+    def mailbox(self) -> str:
+        return f"{self.user} at {self.imap_host}"
 
 
 def load_settings(data_dir: Path) -> Settings:
@@ -83,6 +89,8 @@ def load_settings(data_dir: Path) -> Settings:
         raise MailError("enabled must be true or false, without quotes")
     if type(settings.daily_limit) is not int:
         raise MailError("daily_limit must be a whole number, without quotes")
+    if isinstance(settings.skip_folders, str):
+        raise MailError('skip_folders must be a list, such as ["Shared/Board"]')
     if not settings.imap_host:
         raise MailError("imap_host is missing. Without it, nobody would see a request to stop")
     return settings
@@ -197,48 +205,63 @@ def _said(code: int, text: bytes | str) -> str:
 class Arrived(NamedTuple):
     """An email in the mailbox."""
 
-    place: str
-    """Which one it is, for one the server won't hand over."""
+    folder: str
+    numbering: str
+    """Changes if the server starts to number the folder's emails anew."""
+    number: int
+    """Higher for each email that's added to the folder."""
     raw: bytes | None
     """The email as it came, or None if the server refused to give it."""
 
 
-_MOST_EMAILS = 3_000
-_MOST_BYTES = 1_000_000
+MOST_BYTES = 50_000_000
+"""How much of one email is fetched. If there's more, the review page says so."""
 
 
-def read_mailbox(settings: Settings, password: str, since: dt.date) -> list[Arrived]:
-    """Everything that has come in since a day, whatever folder it ended up in.
+def read_mailbox(
+    settings: Settings, password: str, since: dt.date, read_to: Mapping[str, tuple[str, int]]
+) -> Iterator[Arrived]:
+    """Everything that has come in since a day and hasn't been read before, one at a time.
 
-    All of it, because no search can be trusted to find every request to stop: people write from
-    other addresses, in new threads, and mail programs move things. That's why the mailbox has to
-    be one that's only for this. Folders are opened read-only, so nothing gets marked as read.
+    That goes for every folder, because no search can be trusted to find every request to stop:
+    people write from other addresses, in new threads, and mail programs move things. So it has to
+    be a mailbox that's only for this. Nothing in it changes, not even what counts as read.
+
+    `read_to` gives the numbering and the last number that each folder was read to.
     """
     # The server goes by the day in its own time zone, which can be a day before ours.
     first_day = f"{since - dt.timedelta(days=2):%d-%b-%Y}"
     context = ssl.create_default_context()
-    found: list[Arrived] = []
     with imaplib.IMAP4_SSL(settings.imap_host, ssl_context=context, timeout=_TIMEOUT) as box:
         box.login(settings.user, password)
-        for folder in _folders(_checked(box.list())):
-            _checked(box.select(folder, readonly=True))
-            lines = _checked(box.uid("SEARCH", "SINCE", first_day))
-            numbers = b" ".join(filter(None, lines)).split()
-            if len(found) + len(numbers) > _MOST_EMAILS:
-                raise MailError(
-                    f"{settings.user} has more than {_MOST_EMAILS:,} emails since {first_day}. "
-                    "Use a mailbox that's only for this project"
-                )
-            for number in map(bytes.decode, numbers):
-                part = f"(BODY.PEEK[]<0.{_MOST_BYTES}>)"
-                status, answer = box.uid("FETCH", number, part)
+        for folder in _folders(_checked(box.list()), settings.skip_folders):
+            numbering = _open(box, folder)
+            before, last = read_to.get(folder, ("", 0))
+            if not numbering or numbering != before:
+                last = 0
+            lines = _checked(box.uid("SEARCH", f"UID {last + 1}:*", "SINCE", first_day))
+            numbers = map(int, b" ".join(filter(None, lines)).split())
+            # A range up to * always has the last email in it, even one that was read before.
+            for number in sorted(number for number in numbers if number > last):
+                status, answer = box.uid("FETCH", str(number), f"(BODY.PEEK[]<0.{MOST_BYTES}>)")
                 # The answer can hold news about other emails too. Only text comes in a pair.
                 raw = next((item[1] for item in answer if isinstance(item, tuple)), None)
-                found.append(Arrived(f"{folder} {number}", raw if status == "OK" else None))
-    return found
+                yield Arrived(folder, numbering, number, raw if status == "OK" else None)
 
 
-def _folders(listing: list[Any]) -> list[str]:
+def _open(box: imaplib.IMAP4_SSL, folder: str) -> str:
+    """Open a folder, so that nothing in it can change. Returns its numbering."""
+    status, data = box.select(folder, readonly=True)
+    if status != "OK":
+        raise READ_ERROR(
+            f"it wouldn't open the folder {plain_name(folder)}, and said {data}. If no email to "
+            "you can end up there, add it to skip_folders in data/mail.toml"
+        )
+    _, numbering = box.response("UIDVALIDITY")
+    return numbering[0].decode() if numbering and numbering[0] else ""
+
+
+def _folders(listing: list[Any], skip_names: Sequence[str] = ()) -> list[str]:
     r"""The folders to read, from lines like (\HasNoChildren \Junk) "/" "Spam".
 
     Sent mail is read as well, because it can show that a message that was cut off did go out.
@@ -246,13 +269,24 @@ def _folders(listing: list[Any]) -> list[str]:
     lines = [re.fullmatch(r'\(([^)]*)\) (?:"[^"]*"|NIL) (.+)', _listed(line)) for line in listing]
     flags = {line[2]: set(line[1].lower().split()) for line in lines if line}
     skip = {r"\noselect", r"\nonexistent", r"\drafts"}
-    wanted = {name: marks for name, marks in flags.items() if not marks & skip}
+    wanted = {
+        name: marks
+        for name, marks in flags.items()
+        if not marks & skip and plain_name(name) not in skip_names
+    }
     # Gmail shows every email but spam and trash under All Mail, so the rest would be repeats.
     everything = [name for name, marks in wanted.items() if r"\all" in marks]
     if everything:
         apart = [name for name, marks in wanted.items() if marks & {r"\junk", r"\trash"}]
         return everything + apart
     return list(wanted) or ["INBOX"]
+
+
+def plain_name(folder: str) -> str:
+    """A folder's name as a person would write it."""
+    if folder.startswith('"'):
+        folder = re.sub(r"\\(.)", r"\1", folder[1:-1])
+    return folder
 
 
 def _listed(line: Any) -> str:

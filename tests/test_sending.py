@@ -16,7 +16,7 @@ from conftest import SENT_AT
 from made_up import DECEMBER_2023, MAY, chapter, write_irs_files
 from test_mail import SENDER, SETTINGS
 from test_messages import at_risk, parent
-from test_store import DRAFT
+from test_store import DRAFT, ask_to_stop
 
 from filed_in_time import mail, messages, sending
 from filed_in_time.deadlines import Month
@@ -112,7 +112,7 @@ def test_a_request_to_stop_counts_until_the_last_moment(store: Store) -> None:
 
     def someone_asks_during_the_pause(gap: float) -> None:
         gaps.append(gap)
-        store.never_contact(other.key, other.address, "they asked us to stop")
+        ask_to_stop(store, other.key)
 
     sending.send_all(
         store, outbox, [READY, other], SENDER, SETTINGS, TODAY, NEWEST,
@@ -195,14 +195,16 @@ def test_if_the_server_refuses_us_the_run_stops_and_blames_no_one(store: Store, 
     assert [draft.key for draft in ready] == [other.key, READY.key], "the refused one goes last"
 
 
-def test_an_opt_out_is_for_good(store: Store) -> None:
-    store.never_contact(READY.key, "someone@else.example", "asked us to stop")
+def test_a_request_to_stop_covers_the_reminder_too(store: Store) -> None:
+    ask_to_stop(store, READY.key)
     assert "asked us to stop" in why(store)
     assert "asked us to stop" in why(store, READY._replace(key=READY.key + REMINDER))
 
 
-def test_an_opt_out_covers_the_address_wherever_it_is_used(store: Store) -> None:
-    store.never_contact("parent:9999", READY.address.upper(), "asked us to stop")
+def test_a_request_to_stop_covers_the_address_wherever_it_is_used(store: Store) -> None:
+    same_desk = READY._replace(key="parent:0043", address=READY.address.upper())
+    store.start_send(same_desk, "<1@x>")
+    ask_to_stop(store, same_desk.key)
     assert "asked us to stop" in why(store)
 
 
@@ -315,7 +317,7 @@ def test_no_reminder_after_a_request_to_stop_or_an_earlier_reminder(store: Store
         store.start_send(draft, f"<{draft.key}@x>")
         store.finish_send(f"<{draft.key}@x>", "sent")
     assert len(sending.due_a_reminder(store, dt.date.max)) == 2
-    store.never_contact(READY.key, READY.address, "they asked us to stop")
+    ask_to_stop(store, READY.key)
     store.start_send(other._replace(key=other.key + REMINDER), "<r@x>")
     assert sending.due_a_reminder(store, dt.date.max) == {}
 
@@ -355,9 +357,15 @@ def test_an_answer_goes_only_to_the_address_that_wrote(store: Store) -> None:
     assert "only go to the address that wrote to us" in why(store, stray)
 
 
+def test_an_answer_waits_if_the_email_was_about_someone_else(store: Store) -> None:
+    draft = answer_to(store)
+    store.place_reply(draft.reply_number, "parent:0043", done=False)
+    assert "about someone else" in why(store, draft)
+
+
 def test_no_answer_to_an_organization_that_asked_us_to_stop(store: Store) -> None:
     draft = answer_to(store)
-    store.never_contact(READY.key, "colleague@chess.example", "they asked us to stop")
+    ask_to_stop(store, READY.key, "colleague@chess.example")
     assert "they asked us to stop" in why(store, draft)
 
 
@@ -387,6 +395,28 @@ def test_the_owner_settles_whether_a_cut_off_message_went_out(store: Store) -> N
     assert "It went out on" in why(store), "settled once, for good"
 
 
+def test_a_copy_in_the_mailbox_proves_the_owner_wrong(store: Store) -> None:
+    store.start_send(READY, "<1@x>")
+    sending.settle_unknown(store, READY, went_out=False)
+    store.found_copy("<1@x>")
+    assert "It went out on" in why(store)
+    assert send(store, Outbox()) == 0
+
+
+def test_finding_a_copy_never_gets_in_the_way(store: Store) -> None:
+    """Another command may find it while the mail server is still answering, or much later."""
+    store.start_send(READY, "<1@x>")
+    store.found_copy("<1@x>")
+    store.finish_send("<1@x>", "refused", "too late")
+    assert [send.state for send in store.sends()] == ["sent"]
+    other = READY._replace(key="parent:0043")
+    store.start_send(other, "<2@x>")
+    store.finish_send("<2@x>", "refused")
+    store.start_send(other, "<3@x>")
+    store.found_copy("<2@x>")
+    assert [send.state for send in store.sends()] == ["sent", "refused", "started"]
+
+
 def test_what_was_sent_is_kept_as_it_was(store: Store) -> None:
     store.start_send(READY, "<1@x>")
     with pytest.raises(ApprovalError, match="kept as it was"):
@@ -403,14 +433,15 @@ def test_what_was_sent_is_kept_as_it_was(store: Store) -> None:
     [
         "UPDATE sends SET address = 'x'",
         "DELETE FROM sends",
-        "UPDATE do_not_contact SET address = 'x'",
-        "DELETE FROM do_not_contact",
+        "UPDATE sends SET state = 'refused'",
+        "UPDATE dead_addresses SET address = 'x'",
+        "DELETE FROM dead_addresses",
     ],
 )
 def test_the_record_of_what_was_sent_cannot_be_rewritten(store: Store, change: str) -> None:
     store.start_send(READY, "<1@x>")
     store.finish_send("<1@x>", "sent")
-    store.never_contact(READY.key, READY.address, "they asked us to stop")
+    store.give_up_on(READY.address, "mail to it came back")
     with pytest.raises(sqlite3.IntegrityError):
         store._connection.execute(change)
 
@@ -504,7 +535,7 @@ def test_a_web_form_is_left_to_the_owner(store: Store) -> None:
 
 
 def test_sending_by_hand_follows_the_same_rules(store: Store) -> None:
-    store.never_contact(READY.key, READY.address, "asked us to stop")
+    ask_to_stop(store, READY.key)
     assert sending.record_by_hand(store, READY, TODAY, NEWEST, SENDER)
     assert store.sends() == []
 
@@ -515,9 +546,9 @@ def test_looks_groups_up_in_the_newest_files(tmp_path: Path) -> None:
         now=[chapter(1), chapter(2), chapter(3, last_return=Month(2025, 12))],
         last_filed={1: DECEMBER_2023, 2: Month(2025, 12), 3: DECEMBER_2023, 9: DECEMBER_2023},
     )
-    three = Subject("000000003", DECEMBER_2023)
+    three, gone = (Subject(f"00000000{number}", DECEMBER_2023) for number in (3, 4))
     with open_store(tmp_path) as store:
-        store.save([READY._replace(subjects=(ONE, TWO, three))])
+        store.save([READY._replace(subjects=(ONE, TWO, three, gone))])
         assert sending.refresh_standings(tmp_path, store) == NEWEST
         standings = store.standings()
     usual = STILL._replace(files="2026-12-24" + " 2026-12-07" * 4)
@@ -525,6 +556,7 @@ def test_looks_groups_up_in_the_newest_files(tmp_path: Path) -> None:
         ONE.ein: usual,
         TWO.ein: usual._replace(last_filed=Month(2025, 12)),
         three.ein: usual._replace(status=Status.FILED_SINCE),
+        gone.ein: usual._replace(status=Status.MISSING, last_filed=None),
     }
 
 

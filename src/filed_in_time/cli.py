@@ -305,15 +305,18 @@ def _replies(args: argparse.Namespace) -> None:
 
 
 def _read_mailbox(store: Store, settings: mail.Settings, password: str) -> None:
-    """Take in everything since the first message. If that fails, the whole command stops."""
+    """Take in everything that's new. If that fails, the whole command stops."""
     if not store.sends():
         return
     print("Reading the mailbox.", flush=True)
+    first_day = min(send.day for send in store.sends())
+    read_to = store.read_to(settings.mailbox)
     try:
-        arrived = mail.read_mailbox(settings, password, min(send.day for send in store.sends()))
+        arriving = mail.read_mailbox(settings, password, first_day, read_to)
+        counts = replies.collect(store, arriving, settings)
     except (mail.READ_ERROR, OSError) as error:
-        sys.exit(f"filed-in-time: couldn't read the mailbox, so nothing was done: {error}")
-    print(_counted("new", replies.collect(store, arrived, settings)))
+        sys.exit(f"filed-in-time: couldn't read the whole mailbox, so nothing goes out: {error}")
+    print(_counted("new", counts))
     if unplaced := store.unplaced():
         print(f"Nothing goes out until you've said who these are about: {unplaced}")
 

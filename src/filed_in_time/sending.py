@@ -16,7 +16,16 @@ from typing import NamedTuple
 from filed_in_time import irs, mail, risk, sources
 from filed_in_time.mail import Mailer, RefusedError, Settings
 from filed_in_time.messages import UNKNOWN_SENDER, Sender, long_date, same_address
-from filed_in_time.store import MADE_UP, REMINDER, Draft, Kind, Sent, Standing, Store
+from filed_in_time.store import (
+    BY_HAND,
+    MADE_UP,
+    REMINDER,
+    Draft,
+    Kind,
+    Sent,
+    Standing,
+    Store,
+)
 
 BEFORE_A_REMINDER = dt.timedelta(days=21)
 OLDEST_FILES = dt.timedelta(days=45)
@@ -34,7 +43,8 @@ _GAP = 30.0
 def refresh_standings(data_dir: Path, store: Store) -> dt.date:
     """Look up every group we've drafted for or researched, unless that's done for these files.
 
-    Returns the date of the older of the two IRS files that say who is at risk.
+    One that the files don't have is noted as such, so an earlier answer can't linger. Returns the
+    date of the older of the two IRS files that say who is at risk.
     """
     epostcards = sources.latest(sources.EPOSTCARDS, data_dir)
     active = [sources.latest(source, data_dir) for source in sources.ACTIVE_LIST]
@@ -46,18 +56,17 @@ def refresh_standings(data_dir: Path, store: Store) -> dt.date:
     if any(ein not in known or known[ein].files != files for ein in wanted):
         filings = {f.ein: f for f in irs.read_filings(epostcards.path) if f.ein in wanted}
         groups = {g.ein: g for g in irs.read_groups(f.path for f in active) if g.ein in wanted}
-        store.save_standings(
-            {
-                ein: Standing(
-                    risk.assess(filing, groups.get(ein)),
-                    filing.year_end,
-                    as_of,
-                    ein in groups and groups[ein].is_parent,
-                    files,
-                )
-                for ein, filing in filings.items()
-            }
-        )
+        standings = {}
+        for ein in wanted:
+            filing, group = filings.get(ein), groups.get(ein)
+            standings[ein] = Standing(
+                risk.assess(filing, group) if filing else risk.Status.MISSING,
+                filing.year_end if filing else None,
+                as_of,
+                group is not None and group.is_parent,
+                files,
+            )
+        store.save_standings(standings)
     return as_of
 
 
@@ -86,6 +95,8 @@ def reasons_to_wait(
         reply = store.reply(draft.reply_number)
         if reply is None or reply.from_address != draft.address.lower():
             reasons.append("An answer can only go to the address that wrote to us.")
+        elif reply.organization != draft.organization_key:
+            reasons.append("The email it answers has turned out to be about someone else.")
         return reasons
 
     if store.has_answered(draft.organization_key):
@@ -247,7 +258,7 @@ def send_all(
             store.finish_send(message_id, "refused", str(error))
             if not error.bad_address:
                 raise
-            store.never_contact("", draft.address, f"the mail server refused it: {error}")
+            store.give_up_on(draft.address, f"the mail server refused it: {error}")
             say(f"Refused: {draft.organization}. {error}")
             continue
         _finish(store, draft, message_id)
@@ -280,7 +291,7 @@ def record_by_hand(
     """
     reasons = reasons_to_wait(draft, store, today, newest, sender)
     if not reasons:
-        message_id = f"<by-hand.{draft.fingerprint[:32]}@localhost>"
+        message_id = f"{BY_HAND}{draft.fingerprint[:32]}{MADE_UP}"
         if store.start_send(draft, message_id, method="by hand"):
             _finish(store, draft, message_id)
     return reasons

@@ -26,15 +26,27 @@ from filed_in_time import answers, claude, mail
 from filed_in_time.claude import Reply
 from filed_in_time.mail import Arrived, Settings
 from filed_in_time.messages import Sender, is_email_address, same_address
-from filed_in_time.store import ANSWER, MADE_UP, REMINDER, Draft, Kind, SavedReply, Store
+from filed_in_time.store import (
+    ANSWER,
+    BY_HAND,
+    MADE_UP,
+    REMINDER,
+    Draft,
+    Kind,
+    SavedReply,
+    Store,
+)
 from filed_in_time.survey import MOST_WITHOUT_ASKING, BudgetError
 
 if TYPE_CHECKING:
     from anthropic import Anthropic
 
+_MOST_READ = 300_000
 _MOST_KEPT = 100_000
 _MOST_SORTED = 6_000
-"""Characters: how much of an email is stored, and how much of that Claude sees."""
+"""Characters: how much text of an email is read, how much is stored, and how much Claude sees."""
+
+_CUT = "(This is only the start of a very long email. Read the rest in your mail program.)"
 
 RESERVE = 0.10
 """Dollars held back for each call to Claude, about the most one can cost."""
@@ -49,6 +61,8 @@ class Incoming(NamedTuple):
     received_at: dt.datetime
     subject: str
     body: str
+    is_whole: bool
+    """False if the email was too long to read to the end."""
     kind: Kind
     """What the headers alone say it is."""
     ours: tuple[str, ...]
@@ -58,123 +72,133 @@ class Incoming(NamedTuple):
 
 
 def collect(store: Store, mailbox: Iterable[Arrived], settings: Settings) -> Counter[str]:
-    """Keep every email that has come in. A request to stop takes effect here, before all else.
+    """Keep every email that has come in. A request to stop takes effect as soon as it's saved.
 
     One that can't be matched to an organization is kept too, and holds back all outreach until the
     owner has looked at it. Returns how many new ones there are of each kind.
     """
     counts: Counter[str] = Counter()
-    known = _Known(store)
+    known = _Known(store, {settings.from_address.lower(), settings.user.lower()})
     for arrived in mailbox:
-        email = read(arrived.raw) if arrived.raw is not None else _withheld(arrived.place)
-        if email.from_address == settings.from_address.lower():
-            # Our own copy, in the Sent folder. It settles whether a cut-off message went out.
-            if known.is_unsettled(email.message_id):
-                store.finish_send(email.message_id, "sent", "found in the mailbox")
-            continue
-        organization = known.organization(email)
-        kind = email.kind
-        from_a_server = kind is Kind.BOUNCED or email.undelivered_to
-        said = new_text(email.body, known.texts(organization))
-        if not from_a_server and (asks_to_stop(email.subject) or asks_to_stop(said)):
-            kind = Kind.STOP
-        # Recorded before the email is, so a crash in between can't lose it.
-        if kind is Kind.STOP:
-            _stop(store, organization, email.from_address)
-        if kind is Kind.BOUNCED:
-            for address in known.sent_to(email):
-                store.never_contact("", address, "mail to it came back")
-        is_new = store.save_reply(
-            email.message_id,
-            organization,
-            email.from_address,
-            email.received_at,
-            email.subject,
-            email.body[:_MOST_KEPT],
-            kind,
-            done=kind is Kind.STOP and organization != "",
-        )
-        if is_new:
-            known.meet(email.from_address, organization)
-            counts[kind if organization else NOT_MATCHED] += 1
+        email = read(arrived.raw) if arrived.raw is not None else _withheld(arrived)
+        if known.is_our_copy(email):
+            store.found_copy(email.message_id)  # It settles whether a cut-off message went out.
+        elif kept := _keep(store, known, email):
+            counts[kept] += 1
+        # Only now, so if anything goes wrong, this email is read again.
+        store.has_read(settings.mailbox, arrived.folder, arrived.numbering, arrived.number)
     return counts
+
+
+def _keep(store: Store, known: _Known, email: Incoming) -> str:
+    """Save an email, and act on what's clear. Returns what it is, or blank if we have it."""
+    organization = known.organization(email)
+    said = new_text(email.body, known.texts(email))
+    kind = email.kind
+    if kind is Kind.BOUNCED:
+        for address in known.failed(email):
+            store.give_up_on(address, "mail to it came back")
+    elif not email.undelivered_to and (asks_to_stop(email.subject) or asks_to_stop(said)):
+        kind = Kind.STOP
+    person = "" if email.from_address in known.us else email.from_address
+    body = email.body[:_MOST_KEPT]
+    is_new = store.save_reply(
+        email.message_id,
+        organization,
+        person,
+        email.received_at,
+        email.subject,
+        body if email.is_whole and body == email.body else f"{_CUT}\n\n{body}",
+        kind,
+        # If they wrote anything else, the owner should read it. It may even be a misunderstanding.
+        done=kind is Kind.STOP and organization != "" and _is_nothing_but_stop(said),
+    )
+    if not is_new:
+        return ""
+    known.meet(person, organization)
+    return kind if organization else NOT_MATCHED
 
 
 def heard_another_way(store: Store, draft: Draft, stop: bool, note: str) -> None:
     """Note an answer that didn't come by email: a call, or a reply to a web form."""
     now = dt.datetime.now(tz=dt.UTC)
-    if stop:
-        store.stop(draft.organization_key, draft.address)
     kind = Kind.STOP if stop else Kind.OTHER
-    message_id = f"<by-hand.{now.timestamp()}@localhost>"
+    message_id = f"{BY_HAND}{now.timestamp()}{MADE_UP}"
     store.save_reply(message_id, draft.organization_key, "", now, "", note, kind, done=True)
 
 
 def place(store: Store, reply: SavedReply, organization: str) -> None:
     """The owner says who an email is about. Blank means nobody we wrote to."""
-    if organization:
-        store.place_reply(reply.id, organization)
-        if reply.kind is Kind.STOP:
-            _stop(store, organization, reply.from_address)
-    if not organization or reply.kind is Kind.STOP:
-        store.finish_reply(reply.id)
-
-
-def _stop(store: Store, organization: str, person: str) -> None:
-    if organization:
-        store.stop(organization, person)
-    elif person:
-        store.never_contact("", person, "they asked us to stop")
+    is_all = not organization or reply.kind in (Kind.STOP, Kind.BOUNCED)
+    store.place_reply(reply.id, organization, done=is_all)
+    if reply.kind is Kind.BOUNCED:
+        for send in store.sends():
+            if send.draft_key in (organization, organization + REMINDER):
+                store.give_up_on(send.address, "mail to it came back")
 
 
 class _Known:
-    """What we've sent and to whom, for working out who an email is from."""
+    """What we've sent and who has written, for working out who an email is about."""
 
-    def __init__(self, store: Store) -> None:
-        self._sends = store.sends()
-        self._by_id = {_bare(send.message_id): send for send in self._sends}
+    def __init__(self, store: Store, us: set[str]) -> None:
+        self.us = us
+        self._by_id = {_bare(send.message_id): send for send in store.sends()}
         self._texts: dict[str, list[str]] = defaultdict(list)
         self._subjects: list[tuple[str, str]] = []
         self._people: dict[str, set[str]] = defaultdict(set)
-        for send in self._sends:
+        for send in self._by_id.values():
             self._people[same_address(send.address)].add(send.organization)
             if draft := store.draft(send.draft_key):
                 self._texts[send.organization].append(draft.message.body)
                 self._subjects.append((_plain(draft.message.subject), send.organization))
+        self._bodies = {_plain(text) for texts in self._texts.values() for text in texts}
         for reply in store.replies():
             self.meet(reply.from_address, reply.organization)
 
     def meet(self, person: str, organization: str) -> None:
         """Remember who wrote for an organization, because they may write again."""
-        if person and organization:
+        if person and organization and not person.startswith(_MAIL_SERVERS):
             self._people[person].add(organization)
+
+    def is_our_copy(self, email: Incoming) -> bool:
+        """Whether it's a message we sent, as mail programs keep them in the Sent folder.
+
+        Our address alone doesn't show that. A shared one, such as a Google Group, can put itself in
+        place of whoever wrote. Nor does our Message-ID, because a provider can replace it.
+        """
+        from_us, has_our_id = email.from_address in self.us, _bare(email.message_id) in self._by_id
+        is_our_text = _plain(email.body) in self._bodies
+        return (from_us and has_our_id) or (is_our_text and (from_us or has_our_id))
 
     def organization(self, email: Incoming) -> str:
         """Who an email is about, or blank if that isn't certain."""
+        found = self._candidates(email)
+        return found[0] if len(found) == 1 else ""
+
+    def texts(self, email: Incoming) -> list[str]:
+        """What we wrote to anyone it could be about."""
+        return [
+            text for organization in self._candidates(email) for text in self._texts[organization]
+        ]
+
+    def _candidates(self, email: Incoming) -> list[str]:
+        """Everyone it could be about, going by our ID in it or else by its subject and sender."""
         for mentioned in email.ours:
             if send := self._by_id.get(mentioned):
-                return send.organization
-        # The longest match, because one group's name can be part of another's.
+                return [send.organization]
         subject = _plain(email.subject)
         matches = [pair for pair in self._subjects if pair[0] in subject]
-        if matches:
-            return max(matches, key=lambda pair: len(pair[0]))[1]
-        for address in (email.undelivered_to, email.from_address):
-            if address and len(found := self._people.get(address, set())) == 1:
-                return next(iter(found))
-        return ""
+        # The longest match, because one group's name can be part of another's. Two groups can also
+        # have the same name.
+        longest = max((len(ours) for ours, _ in matches), default=0)
+        by_subject = {organization for ours, organization in matches if len(ours) == longest}
+        by_person = self._people.get(email.undelivered_to or email.from_address, set())
+        return sorted(by_subject & by_person or by_subject | by_person)
 
-    def sent_to(self, email: Incoming) -> list[str]:
-        """The addresses of ours that a failed delivery was for."""
+    def failed(self, email: Incoming) -> list[str]:
+        """The addresses that a failed delivery was for."""
         sends = [self._by_id[mentioned] for mentioned in email.ours if mentioned in self._by_id]
-        return [send.address for send in sends] or [email.undelivered_to or email.from_address]
-
-    def texts(self, organization: str) -> Sequence[str]:
-        return self._texts.get(organization, [])
-
-    def is_unsettled(self, message_id: str) -> bool:
-        send = self._by_id.get(_bare(message_id))
-        return send is not None and send.state == "started"
+        return [send.address for send in sends] or list(filter(None, [email.undelivered_to]))
 
 
 def texts_sent(store: Store, organization: str) -> Sequence[str]:
@@ -203,14 +227,17 @@ def read(raw: bytes) -> Incoming:
         return _placeholder(raw, "(An email this program couldn't read)", text, _ours(text))
 
 
-def _withheld(place: str) -> Incoming:
-    text = f"Look for it in your mail program: folder {place}."
-    return _placeholder(place.encode(), "(An email the mail server wouldn't hand over)", text)
+def _withheld(arrived: Arrived) -> Incoming:
+    which = f"{arrived.folder} {arrived.numbering} {arrived.number}"
+    text = f"Look for it in your mail program, in the folder {mail.plain_name(arrived.folder)}."
+    return _placeholder(which.encode(), "(An email the mail server wouldn't hand over)", text)
 
 
 def _placeholder(raw: bytes, subject: str, body: str, ours: tuple[str, ...] = ()) -> Incoming:
     now = dt.datetime.now(tz=dt.UTC)
-    return Incoming(_made_up_id(raw), "", now, subject, body, Kind.UNSORTED, ours, "")
+    text = body[:_MOST_READ]
+    is_whole = text == body
+    return Incoming(_made_up_id(raw), "", now, subject, text, is_whole, Kind.UNSORTED, ours, "")
 
 
 def _parse(raw: bytes) -> Incoming:
@@ -222,23 +249,28 @@ def _parse(raw: bytes) -> Incoming:
     message_id = _header(email, "Message-ID")
     if not re.fullmatch(r"<[!-;=?-~]{1,250}>", message_id):
         message_id = _made_up_id(raw)
+    text, is_whole = _text(email)
+    # The message they pressed Reply on comes first.
+    everything = f"{_header(email, 'In-Reply-To')}\n{raw.decode('latin-1')}\n{subject}"
     return Incoming(
         message_id,
         _address(email, "From"),
         _received(email),
         subject,
-        _text(email),
+        text,
+        is_whole and len(raw) < mail.MOST_BYTES,
         kind,
-        _ours(f"{raw.decode('latin-1')}\n{subject}"),
+        _ours(everything),
         undelivered_to,
     )
 
 
 def _ours(text: str) -> tuple[str, ...]:
-    return tuple(re.findall(_OUR_ID, text.lower()))
+    """The IDs of our messages that a text mentions."""
+    return tuple(_OUR_ID.findall(text.lower())) if mail.MARK in text.lower() else ()
 
 
-_OUR_ID = rf"[0-9.]{{0,80}}{mail.MARK}@[a-z0-9.-]{{0,250}}[a-z0-9]"
+_OUR_ID = re.compile(rf"(?<![0-9.])[0-9.]{{0,80}}{mail.MARK}@[a-z0-9.-]{{0,250}}[a-z0-9]", re.I)
 
 
 def _made_up_id(raw: bytes) -> str:
@@ -278,6 +310,9 @@ def _received(email: Email) -> dt.datetime:
         return dt.datetime.now(tz=dt.UTC)
 
 
+_MAIL_SERVERS = ("mailer-daemon@", "postmaster@")
+
+
 def _delivery_report(email: Email, subject: str) -> tuple[Kind, str]:
     """Whether a mail server is saying that a message didn't arrive, and to which address."""
     for part in email.walk():
@@ -289,7 +324,7 @@ def _delivery_report(email: Email, subject: str) -> tuple[Kind, str]:
                 failed = _header(block, "Action").lower() == "failed"
                 recipient = _header(block, "Final-Recipient").rpartition(";")[2].strip().lower()
                 return Kind.BOUNCED if failed else Kind.AUTOMATIC, recipient
-    if _address(email, "From").startswith(("mailer-daemon@", "postmaster@")):
+    if _address(email, "From").startswith(_MAIL_SERVERS):
         failed_to = _header(email, "X-Failed-Recipients").lower()
         if failed_to or re.search(r"undeliver|not delivered|returned mail|fail", subject, re.I):
             return Kind.BOUNCED, failed_to
@@ -308,9 +343,10 @@ def _is_automatic(email: Email, subject: str) -> bool:
     )
 
 
-def _text(email: Email) -> str:
-    """What the email says. Attachments aren't opened."""
-    plain = rich = ""
+def _text(email: Email) -> tuple[str, bool]:
+    """What the email says, and whether that's all of it. Attachments aren't opened."""
+    plain: list[str] = []
+    rich: list[str] = []
     for part in email.walk():
         kind = part.get_content_type()
         if kind not in ("text/plain", "text/html") or part.get_filename():
@@ -321,20 +357,30 @@ def _text(email: Email) -> str:
             text = raw.decode(part.get_content_charset() or "utf-8", "replace")
         except (LookupError, ValueError):
             text = raw.decode("utf-8", "replace")
-        if kind == "text/plain":
-            plain = plain or text
-        else:
-            rich = rich or text
-    plain, rich = _clean(plain).strip(), _clean(_from_html(rich))
-    # Usually both say the same, but some programs put only "This email needs HTML" in plain text.
-    new = set(re.findall(r"\w+", rich.lower())) - set(re.findall(r"\w+", plain.lower()))
-    is_repeat = len(new) * 5 <= len(set(re.findall(r"\w+", rich.lower())))
-    return plain if is_repeat else f"{plain}\n\n{rich}".strip()
+        # There can be several of each, as when someone writes above and below a photo.
+        (plain if kind == "text/plain" else rich).append(text)
+    typed, page = "\n\n".join(plain), "\n\n".join(rich)
+    is_whole = len(typed) <= _MOST_READ and len(page) <= _MOST_READ
+    typed, page = _clean(typed[:_MOST_READ]).strip(), _clean(_from_html(page[:_MOST_READ]))
+    return typed if _says_the_same(page, typed) else f"{typed}\n\n{page}".strip(), is_whole
+
+
+def _says_the_same(page: str, typed: str) -> bool:
+    """Whether the HTML version of an email adds nothing to the plain one.
+
+    Usually it doesn't, but some programs put only "This email needs HTML" in the plain version.
+    """
+    words = set(re.findall(r"\w+", page.lower()))
+    new = words - set(re.findall(r"\w+", typed.lower()))
+    lines = " ".join(map(_unmarked, typed.splitlines()))
+    return len(new) * 5 <= len(words) and not any(
+        asks_to_stop(line) and _unmarked(line) not in lines for line in page.splitlines()
+    )
 
 
 def _from_html(text: str) -> str:
     parser = _Lines()
-    parser.feed(text[:300_000])
+    parser.feed(text)
     return "\n".join(line.strip() for line in "".join(parser.parts).splitlines()).strip()
 
 
@@ -383,13 +429,18 @@ def new_text(body: str, ours: Iterable[str]) -> str:
     return re.sub(r"\n{3,}", "\n\n", body).strip()
 
 
+def _unmarked(line: str) -> str:
+    """A line without the marks that mail programs put before a quote."""
+    return " ".join(line.translate(_STRAIGHT).lstrip("> \t|").split())
+
+
 def _without(body: str, text: str) -> str:
     """Take out the lines that copy a text, however a mail program wrapped or marked them."""
     ours = " ".join(text.translate(_STRAIGHT).split())
     our_lines = {" ".join(line.split()) for line in text.translate(_STRAIGHT).splitlines()}
     kept, end = [], len(ours)
     for line in body.splitlines():
-        bare = " ".join(line.translate(_STRAIGHT).lstrip("> \t|").split())
+        bare = _unmarked(line)
         # What comes right after the last copied piece. A wrapped line can end in a very short one.
         start = next((at for at in (end, end + 1) if ours.startswith(bare, at)), -1)
         if start < 0 and len(bare) > 20:
@@ -403,7 +454,8 @@ def _without(body: str, text: str) -> str:
     return "\n".join(kept)
 
 
-_MARKS = r"(?:[^\w\n]|_)*"
+_MARKS = r"(?:[^\w\n]|_)*+"
+"""Dots, dashes and such. The + at the end keeps a long row of them from taking hours to check."""
 _ONLY_STOP = re.compile(
     rf"^{_MARKS}(please )?(stop|unsubscribe|remove( me| us)?|opt[ -]?out|no thank(s| you))"
     rf"{_MARKS}(please|thanks|thank you)?{_MARKS}$",
@@ -422,16 +474,26 @@ _MAYBE_STOP = re.compile(
 
 
 def asks_to_stop(text: str) -> bool:
-    """Whether someone plainly doesn't want to hear from us.
+    """Whether someone may not want to hear from us.
 
-    Vaguer words count only near the start, because the end is often a footer about some mailing
-    list. When in doubt this says yes: a message we don't send does less harm than one that isn't
-    wanted.
+    When in doubt this says yes, because a message we don't send does less harm than one that isn't
+    wanted. The owner reads the email as well and can correct it. Still, the vaguest words count
+    only near the start, because the end is often a footer about some mailing list.
     """
-    text = re.sub(_OUR_ID, "", text.translate(_STRAIGHT), flags=re.IGNORECASE)
+    text = _OUR_ID.sub("", text.translate(_STRAIGHT))
+    in_one_line = " ".join(text.split())  # A mail program may have put a line break in a phrase.
     return any(
-        (_ONLY_STOP.search(text), _CLEARLY_STOP.search(text), _MAYBE_STOP.search(text[:300]))
+        (
+            _ONLY_STOP.search(text),
+            _CLEARLY_STOP.search(in_one_line),
+            _MAYBE_STOP.search(in_one_line[:300]),
+        )
     )
+
+
+def _is_nothing_but_stop(said: str) -> bool:
+    """Whether a request to stop is all there is, so nobody has to read it."""
+    return not said or _ONLY_STOP.fullmatch(said.translate(_STRAIGHT)) is not None
 
 
 # Sorting with Claude
@@ -555,10 +617,9 @@ def settle(
     """Act on what a reply turned out to be. Returns the answer to approve, if there is one."""
     draft = None
     first = store.draft(reply.organization)
-    if kind is Kind.STOP:
-        _stop(store, reply.organization, reply.from_address)
-        store.finish_reply(reply.id)
-    elif first and reply.from_address and (texts or needs_own_words):
+    if not store.sort_reply(reply, kind, summary):
+        return None
+    if first and kind is not Kind.STOP and reply.from_address and (texts or needs_own_words):
         draft = Draft(
             key=f"{ANSWER}{reply.organization}:{reply.id}",
             organization=first.organization,
@@ -570,7 +631,6 @@ def settle(
             due=first.due,
         )
         store.save([draft], replace=True)
-    store.sort_reply(reply.id, kind, summary)
     return draft
 
 

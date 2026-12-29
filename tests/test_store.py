@@ -19,6 +19,7 @@ from filed_in_time.store import (
     ApprovalError,
     Draft,
     Evidence,
+    Kind,
     Store,
     StoreError,
     open_store,
@@ -46,6 +47,13 @@ def store(tmp_path: Path) -> Iterator[Store]:
     with open_store(tmp_path) as opened:
         opened.save([DRAFT])
         yield opened
+
+
+def ask_to_stop(store: Store, organization: str, person: str = "robin@home.example") -> None:
+    """As if an email that asks us to stop had come in."""
+    when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+    message_id = f"<stop.{organization}.{person}>"
+    store.save_reply(message_id, organization, person, when, "", "Stop", Kind.STOP)
 
 
 def current(store: Store) -> Draft:
@@ -192,7 +200,7 @@ def test_nothing_waits_for_another_command_to_finish(tmp_path: Path) -> None:
     with open_store(tmp_path) as research, open_store(tmp_path) as page:
         research.save_sample([TARGET])
         assert len(page.sample()) == 1
-        page.never_contact("parent:0042", "a@x.example", "they asked us to stop")
+        ask_to_stop(page, "parent:0042", "a@x.example")
         assert research.why_never("parent:0042", "")
 
 
@@ -204,15 +212,15 @@ def test_several_changes_are_made_together_or_not_at_all(store: Store) -> None:
 
 
 def test_someone_who_rang_has_no_address_and_blocks_no_one_else(store: Store) -> None:
-    store.never_contact("parent:0042", "", "they asked us to stop")
+    ask_to_stop(store, "parent:0042", "")
     assert store.why_never("parent:0042", "")
     assert store.why_never("parent:0043", "") == ""
-    store.never_contact("", "a@x.example", "mail to it came back")
+    ask_to_stop(store, "", "a@x.example")
     assert store.why_never("", "b@x.example") == ""
 
 
 def test_two_spellings_of_a_web_address_are_one(store: Store) -> None:
-    store.never_contact("", "https://www.Chess.example/contact/", "they asked us to stop")
+    store.give_up_on("https://www.Chess.example/contact/", "it's gone")
     assert store.why_never("", "http://chess.example/contact#form")
     assert not store.why_never("", "https://chess.example/about")
 

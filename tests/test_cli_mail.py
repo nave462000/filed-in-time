@@ -115,6 +115,16 @@ def test_send_explains_what_has_to_wait(
     assert servers.smtp.delivered == []
 
 
+def test_a_group_that_is_gone_from_the_newest_file_does_not_hear(
+    data: Path, servers: MailServers, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ten rows of the real file can't be read. The active list may not have changed since."""
+    write_irs_files(data, now=[chapter(1)], last_filed={}, published=("2026-12-07", "2027-01-04"))
+    run(data, "send", "--now")
+    assert "The group has filed or left the IRS list since" in capsys.readouterr().out
+    assert servers.smtp.delivered == []
+
+
 def test_a_broken_connection_is_explained(data: Path, servers: MailServers) -> None:
     servers.smtp.after_message = lambda address: b""
     with pytest.raises(SystemExit, match="the review page asks you whether it went out"):
@@ -150,6 +160,23 @@ def test_replies_looks_nowhere_before_anything_was_sent(
     run(data, "replies")
     assert "Nothing has gone out" in capsys.readouterr().out
     assert servers.imap.log == []
+
+
+def test_reading_goes_on_where_it_broke_off(data: Path, servers: MailServers) -> None:
+    run(data, "send", "--now")
+    servers.imap.put(email("Please stop", From="clubs@chess.example"), JANUARY_6)
+    servers.imap.put(email("Hello", Message_ID="<2@x.example>"), JANUARY_6, "Zoo")
+    servers.imap.closed = {"Zoo"}
+    with pytest.raises(SystemExit, match="folder Zoo"):
+        run(data, "replies")
+    with open_store(data) as store:
+        assert store.why_never(KEY, "") == "they asked us to stop", "what was read counts"
+    servers.imap.closed = set()
+    servers.imap.log.clear()
+    run(data, "replies")
+    assert sum("FETCH" in line for line in servers.imap.log) == 1
+    with open_store(data) as store:
+        assert len(store.replies()) == 2
 
 
 def test_replies_reads_sorts_and_counts(
@@ -194,7 +221,7 @@ def test_nothing_happens_when_the_mailbox_cannot_be_read(
 ) -> None:
     run(data, "send", "--now")
     servers.imap.refuses = "SEARCH"
-    with pytest.raises(SystemExit, match="couldn't read the mailbox, so nothing was done"):
+    with pytest.raises(SystemExit, match="couldn't read the whole mailbox, so nothing goes out"):
         run(data, *command)
     assert len(servers.smtp.delivered) == 1
 

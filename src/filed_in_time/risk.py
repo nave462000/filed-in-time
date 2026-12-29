@@ -26,6 +26,7 @@ class Status(StrEnum):
     NO_YEARLY_FORM = "not required to file every year"
     CLOSED = "told the IRS it has closed"
     FILED_SINCE = "filed a longer form since"
+    MISSING = "not in the e-Postcard file"
 
 
 class AtRisk(NamedTuple):
