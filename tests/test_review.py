@@ -391,7 +391,8 @@ def test_the_owner_says_who_an_unmatched_email_is_about(browser: Browser, data: 
     assert text.count("Not matched") >= 2
     assert '<option value="parent:0042">Chess League</option>' in browser.get("/replies/1").text
     browser.submit("/replies/1", "/replies/1/place", organization="parent:0042")
-    browser.submit("/replies/2", "/replies/2/place", organization="")
+    assert browser.submit("/replies/2", "/replies/2/place", organization="").status == 400
+    browser.submit("/replies/2", "/replies/2/place", organization="nobody")
     with open_store(data) as store:
         assert store.unplaced() == 0
         assert store.why_never("parent:0042", "") == "they asked us to stop"

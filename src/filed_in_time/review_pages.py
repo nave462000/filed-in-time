@@ -14,6 +14,9 @@ from filed_in_time.replies import new_text
 from filed_in_time.sending import is_in_progress
 from filed_in_time.store import Decision, Draft, Evidence, Finding, Kind, SavedReply, Sent
 
+NOBODY = "nobody"
+"""What the form says when an email isn't about anyone we wrote to."""
+
 REJECT_REASONS = ("Wrong group", "Wrong contact", "Closed or not active", "Something else")
 
 
@@ -517,12 +520,14 @@ def _place_form(reply: SavedReply, names: Mapping[str, str], token: str) -> Html
 <h2>Who is this about?</h2>
 <p>The program can't tell. It could be a request to stop, so nothing else goes out until you've
 said.</p>
-<label>Organization <select name="organization">
-<option value="">Nobody we wrote to</option>{options}</select></label>
+<label>Organization <select name="organization" required>
+<option value="" disabled selected>Choose one</option>{options}
+<option value="{nobody}">Nobody we wrote to</option></select></label>
 <button class="go">Save</button></form>""",
         number=reply.id,
         token=_token(token),
         options=options,
+        nobody=NOBODY,
     )
 
 
