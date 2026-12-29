@@ -88,10 +88,13 @@ def reasons_to_wait(
             if earlier.state == "started"
             else f"It went out on {long_date(earlier.day)}."
         )
-    if why := store.why_never(draft.organization_key, draft.address):
-        reasons.append(f"This organization or address must be left alone: {why}.")
-        if why == THEY_SAID_STOP:
-            reasons.append("If that's a mistake, correct it on the Replies page.")
+    why = store.why_never(draft.organization_key, draft.address)
+    # Someone who wrote to us can be answered, unless what they wrote was to stop.
+    if why == THEY_SAID_STOP or (why and not draft.is_answer):
+        reasons.append(
+            f"This organization or address must be left alone: {why}. If that's a mistake, correct "
+            "it on the Replies page."
+        )
     if sender.name not in draft.message.body or sender.postal_address not in draft.message.body:
         reasons.append("It isn't signed with the name and postal address in data/sender.toml.")
     if draft.is_answer:
@@ -104,6 +107,8 @@ def reasons_to_wait(
 
     if store.has_answered(draft.organization_key):
         reasons.append("They've been in touch, so no more outreach. See the Replies page.")
+    elif store.has_unread(draft.address):
+        reasons.append("The Replies page has an unread email from this address, or about it.")
     if store.unplaced():
         reasons.append(
             "The Replies page has an email that isn't matched to anyone. It could be them."
@@ -167,10 +172,9 @@ def too_many_bounces(store: Store) -> str:
 
     It lifts once the owner has looked at each failure and marked it as dealt with.
     """
-    sent = sum(send.state != "refused" for send in store.sends())
-    bounced = sum(reply.kind is Kind.BOUNCED and not reply.done for reply in store.replies())
-    if bounced >= 3 and bounced * 20 > sent:
-        return f"{bounced} of {sent} messages didn't arrive. Look at those first."
+    failed, tried = store.failures()
+    if failed >= 3 and failed * 20 > tried:
+        return f"{failed} of {tried} messages didn't arrive. Look at those first."
     return ""
 
 
@@ -261,7 +265,16 @@ def send_all(
             store.finish_send(message_id, "refused", str(error))
             if not error.bad_address:
                 raise
-            store.give_up_on(draft.address, f"the mail server refused it: {error}")
+            store.save_reply(
+                f"<refused.{message_id.strip('<>')}{MADE_UP}",
+                draft.organization_key,
+                "",
+                _now(),
+                "The mail server turned it down",
+                str(error),
+                Kind.BOUNCED,
+                failed_address=draft.address,
+            )
             say(f"Refused: {draft.organization}. {error}")
             continue
         _finish(store, draft, message_id)
@@ -285,19 +298,17 @@ def _finish(store: Store, draft: Draft, message_id: str) -> None:
         store.finish_reply(draft.reply_number)
 
 
-def record_by_hand(
-    store: Store, draft: Draft, today: dt.date, newest: dt.date | None, sender: Sender
-) -> list[str]:
+def record_by_hand(store: Store, draft: Draft) -> bool:
     """Note that the owner sent an approved message themselves, such as through a web form.
 
-    The same rules apply. Returns the reasons it shouldn't go out, if there are any.
+    That counts even if a reason to wait has come up since. What went out has to be on record, or it
+    could go out again. Returns False if it wasn't approved, or is on record already.
     """
-    reasons = reasons_to_wait(draft, store, today, newest, sender)
-    if not reasons:
-        message_id = f"{BY_HAND}{draft.fingerprint[:32]}{MADE_UP}"
-        if store.start_send(draft, message_id, method="by hand"):
-            _finish(store, draft, message_id)
-    return reasons
+    message_id = f"{BY_HAND}{draft.fingerprint[:32]}{MADE_UP}"
+    if not store.is_approved(draft) or not store.start_send(draft, message_id, method="by hand"):
+        return False
+    _finish(store, draft, message_id)
+    return True
 
 
 def is_in_progress(send: Sent) -> bool:

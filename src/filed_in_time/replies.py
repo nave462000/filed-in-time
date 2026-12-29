@@ -34,6 +34,7 @@ from filed_in_time.store import (
     Draft,
     Kind,
     SavedReply,
+    Sent,
     Store,
 )
 from filed_in_time.survey import MOST_WITHOUT_ASKING, BudgetError
@@ -57,7 +58,8 @@ NOT_MATCHED = "not matched to anyone yet"
 class Incoming(NamedTuple):
     message_id: str
     from_address: str
-    """Blank if it isn't one plain address."""
+    to_address: str
+    """Both are blank if they aren't one plain address."""
     received_at: dt.datetime
     subject: str
     body: str
@@ -81,8 +83,8 @@ def collect(store: Store, mailbox: Iterable[Arrived], settings: Settings) -> Cou
     known = _Known(store, {settings.from_address.lower(), settings.user.lower()})
     for arrived in mailbox:
         email = read(arrived.raw) if arrived.raw is not None else _withheld(arrived)
-        if known.is_our_copy(email):
-            store.found_copy(email.message_id)  # It settles whether a cut-off message went out.
+        if ours := known.copy_of(email):
+            store.found_copy(ours.message_id)  # It settles whether a cut-off message went out.
         elif kept := _keep(store, known, email):
             counts[kept] += 1
         # Only now, so if anything goes wrong, this email is read again.
@@ -95,10 +97,8 @@ def _keep(store: Store, known: _Known, email: Incoming) -> str:
     organization = known.organization(email)
     said = new_text(email.body, known.texts(email))
     kind = email.kind
-    if kind is Kind.BOUNCED:
-        for address in known.failed(email):
-            store.give_up_on(address, "mail to it came back")
-    elif not email.undelivered_to and (asks_to_stop(email.subject) or asks_to_stop(said)):
+    is_from_a_server = kind is Kind.BOUNCED or email.undelivered_to != ""
+    if not is_from_a_server and (asks_to_stop(email.subject) or asks_to_stop(said)):
         kind = Kind.STOP
     person = "" if email.from_address in known.us else email.from_address
     body = email.body[:_MOST_KEPT]
@@ -112,6 +112,7 @@ def _keep(store: Store, known: _Known, email: Incoming) -> str:
         kind,
         # If they wrote anything else, the owner should read it. It may even be a misunderstanding.
         done=kind is Kind.STOP and organization != "" and _is_nothing_but_stop(said),
+        failed_address=known.failed_address(email) if kind is Kind.BOUNCED else "",
     )
     if not is_new:
         return ""
@@ -131,10 +132,6 @@ def place(store: Store, reply: SavedReply, organization: str) -> None:
     """The owner says who an email is about. Blank means nobody we wrote to."""
     is_all = not organization or reply.kind in (Kind.STOP, Kind.BOUNCED)
     store.place_reply(reply.id, organization, done=is_all)
-    if reply.kind is Kind.BOUNCED:
-        for send in store.sends():
-            if send.organization == organization:
-                store.give_up_on(send.address, "mail to it came back")
 
 
 class _Known:
@@ -145,7 +142,7 @@ class _Known:
         self._by_id = {_bare(send.message_id): send for send in store.sends()}
         self._texts: dict[str, list[str]] = defaultdict(list)
         self._subjects: list[tuple[str, str]] = []
-        self._messages: set[tuple[str, str]] = set()
+        self._messages: dict[tuple[str, str, str], Sent] = {}
         self._people: dict[str, set[str]] = defaultdict(set)
         for send in self._by_id.values():
             self._people[same_address(send.address)].add(send.organization)
@@ -153,7 +150,8 @@ class _Known:
                 self._texts[send.organization].append(draft.message.body)
                 subject = _plain(draft.message.subject)
                 self._subjects.append((subject, send.organization))
-                self._messages.add((subject, _plain(draft.message.body)))
+                message = same_address(send.address), subject, _plain(draft.message.body)
+                self._messages[message] = send
         for reply in store.replies():
             self.meet(reply.from_address, reply.organization)
 
@@ -162,15 +160,19 @@ class _Known:
         if person and organization and not person.startswith(_MAIL_SERVERS):
             self._people[person].add(organization)
 
-    def is_our_copy(self, email: Incoming) -> bool:
-        """Whether it's a message we sent, as mail programs keep them in the Sent folder.
+    def copy_of(self, email: Incoming) -> Sent | None:
+        """The message this is a copy of, if it's one of ours, as kept in the Sent folder.
 
         Our address alone doesn't show that. A shared one, such as a Google Group, can put itself in
-        place of whoever wrote. Nor does our Message-ID, because a provider can replace it.
+        place of whoever wrote. Nor does our Message-ID, because a provider can replace it. So it
+        takes two of three: our address, our ID, and the unchanged message.
         """
-        from_us, has_our_id = email.from_address in self.us, _bare(email.message_id) in self._by_id
-        is_unchanged = (_plain(email.subject), _plain(email.body)) in self._messages
-        return (from_us and has_our_id) or (is_unchanged and (from_us or has_our_id))
+        by_id = self._by_id.get(_bare(email.message_id))
+        message = email.to_address, _plain(email.subject), _plain(email.body)
+        by_text = self._messages.get(message)
+        if email.from_address in self.us:
+            return by_id or by_text
+        return by_id if by_text else None
 
     def organization(self, email: Incoming) -> str:
         """Who an email is about, or blank if that isn't certain."""
@@ -197,10 +199,16 @@ class _Known:
         by_person = self._people.get(email.undelivered_to or email.from_address, set())
         return sorted(by_subject & by_person or by_subject | by_person)
 
-    def failed(self, email: Incoming) -> list[str]:
-        """The addresses that a failed delivery was for."""
-        sends = [self._by_id[mentioned] for mentioned in email.ours if mentioned in self._by_id]
-        return [send.address for send in sends] or list(filter(None, [email.undelivered_to]))
+    def failed_address(self, email: Incoming) -> str:
+        """Which of the addresses we wrote to a failed delivery was for. Blank if that isn't clear.
+
+        It may name another one, because they can have their mail forwarded.
+        """
+        for mentioned in email.ours:
+            if send := self._by_id.get(mentioned):
+                return send.address
+        is_ours = any(same_address(s.address) == email.undelivered_to for s in self._by_id.values())
+        return email.undelivered_to if is_ours else ""
 
 
 def texts_sent(store: Store, organization: str) -> Sequence[str]:
@@ -239,7 +247,7 @@ def _placeholder(raw: bytes, subject: str, body: str, ours: tuple[str, ...] = ()
     now = dt.datetime.now(tz=dt.UTC)
     text = body[:_MOST_READ]
     is_whole = text == body
-    return Incoming(_made_up_id(raw), "", now, subject, text, is_whole, Kind.UNSORTED, ours, "")
+    return Incoming(_made_up_id(raw), "", "", now, subject, text, is_whole, Kind.UNSORTED, ours, "")
 
 
 def _parse(raw: bytes) -> Incoming:
@@ -257,6 +265,7 @@ def _parse(raw: bytes) -> Incoming:
     return Incoming(
         message_id,
         _address(email, "From"),
+        _address(email, "To"),
         _received(email),
         subject,
         text,
@@ -346,38 +355,58 @@ def _is_automatic(email: Email, subject: str) -> bool:
 
 
 def _text(email: Email) -> tuple[str, bool]:
-    """What the email says, and whether that's all of it. Attachments aren't opened."""
+    """What the email says, and whether that's all of it.
+
+    Only text is opened, whatever it's called. Some mail programs turn what's typed below a photo
+    into an attachment. Anything else is named at the end, so that nobody overlooks it.
+    """
     plain: list[str] = []
     rich: list[str] = []
+    others: list[str] = []
     for part in email.walk():
         kind = part.get_content_type()
-        if kind not in ("text/plain", "text/html") or part.get_filename():
-            continue
-        content = part.get_payload(decode=True)
-        raw = content if isinstance(content, bytes) else b""
-        try:
-            text = raw.decode(part.get_content_charset() or "utf-8", "replace")
-        except (LookupError, ValueError):
-            text = raw.decode("utf-8", "replace")
-        # There can be several of each, as when someone writes above and below a photo.
-        (plain if kind == "text/plain" else rich).append(text)
+        if kind in ("text/plain", "text/html"):
+            (plain if kind == "text/plain" else rich).append(_part(part))
+        elif not part.is_multipart() and kind != "text/rfc822-headers":
+            others.append(_name(part))
     typed, page = "\n\n".join(plain), "\n\n".join(rich)
     is_whole = len(typed) <= _MOST_READ and len(page) <= _MOST_READ
     typed, page = _clean(typed[:_MOST_READ]).strip(), _clean(_from_html(page[:_MOST_READ]))
-    return typed if _says_the_same(page, typed) else f"{typed}\n\n{page}".strip(), is_whole
+    sections = [typed, _only_in(page, typed) if typed else page]
+    if others:
+        names = ", ".join(others[:5]) + (f" and {len(others) - 5} more" if others[5:] else "")
+        sections.append(f"(Attached, and not opened here: {names})")
+    return "\n\n".join(filter(None, sections)), is_whole
 
 
-def _says_the_same(page: str, typed: str) -> bool:
-    """Whether the HTML version of an email adds nothing to the plain one.
+def _part(part: Email) -> str:
+    content = part.get_payload(decode=True)
+    raw = content if isinstance(content, bytes) else b""
+    try:
+        return raw.decode(part.get_content_charset() or "utf-8", "replace")
+    except (LookupError, ValueError):
+        return raw.decode("utf-8", "replace")
 
-    Usually it doesn't, but some programs put only "This email needs HTML" in the plain version.
+
+def _name(part: Email) -> str:
+    name = None
+    with contextlib.suppress(MessageError, LookupError, ValueError):
+        name = part.get_filename()
+    return " ".join(_clean(name or part.get_content_type()).split())[:80]
+
+
+def _only_in(page: str, typed: str) -> str:
+    """The lines of an email's HTML version whose words aren't in the plain one.
+
+    Usually there are none. But some programs put only "This email needs HTML" in the plain version,
+    or only the message they quote.
     """
-    words = set(re.findall(r"\w+", page.lower()))
-    new = words - set(re.findall(r"\w+", typed.lower()))
-    lines = " ".join(map(_unmarked, typed.splitlines()))
-    return len(new) * 5 <= len(words) and not any(
-        asks_to_stop(line) and _unmarked(line) not in lines for line in page.splitlines()
-    )
+    known = f" {_words(typed)} "
+    return "\n".join(line for line in page.splitlines() if f" {_words(line)} " not in known)
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.lower())) or " "
 
 
 def _from_html(text: str) -> str:
@@ -401,6 +430,8 @@ class _Lines(HTMLParser):
         self._skipping += tag in self._SKIP
         if tag in self._BREAK:
             self.parts.append("\n")
+        elif tag in ("td", "th"):
+            self.parts.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
         self._skipping = max(0, self._skipping - (tag in self._SKIP))
@@ -463,15 +494,26 @@ _ONLY_STOP = re.compile(
     rf"{_MARKS}(please|thanks|thank you)?{_MARKS}$",
     re.IGNORECASE | re.MULTILINE,
 )
+_MAIL = r"(e-?mails?|messages?|letters?|mailings?|mail|contact|correspondence)"
 _CLEARLY_STOP = re.compile(
-    r"\b(remove|take) (me|us) (from|off)\b|\bremove (my|our|this) (name|e-?mail|address)\b"
-    r"|\b(stop|quit) (e-?mailing|contacting|messaging|bothering)\b"
+    r"\b(remove|take|delete) (me|us) (from|off)\b"
+    r"|\b(remove|delete) (my|our|this) (name|e-?mail|address)\b"
+    r"|\b(remove|take|delete) .{0,60}?\b(from|off) .{0,25}?\b(lists?|database|records)\b"
+    r"|\b(stop|quit|cease) (e-?mailing|contacting|messaging|bothering|spamming)\b"
     r"|\b(stop|quit) (writing|sending)( to)? (me|us|this|these|any|more)\b"
-    r"|\b(do not|don't|never) (e-?mail|contact|write|message|bother)( to)? (me|us)\b",
+    rf"|\b(stop|cease|discontinue) (all|any|these|this|those|your|the|further) {_MAIL}\b"
+    r"|(^|[.!?,] |\bplease |\bjust )stop (this|it|that)\b"
+    # Not "we don't send", which is about themselves.
+    r"|(?<!\bwe )(?<!\bi )(?<!\bthey )\b(do not|don't|never) "
+    r"(e-?mail|contact|write|message|bother|send)\b"
+    rf"|\bno (more|further) {_MAIL}\b|\bnot interested\b|\bleave (me|us) alone\b"
+    r"|\b(do not|don't) (want|wish|care) to (receive|hear)\b"
+    rf"|\b(do not|don't) (want|need) (any|any more|more|these|your|further) {_MAIL}\b",
     re.IGNORECASE,
 )
 _MAYBE_STOP = re.compile(
-    r"\bunsubscribe\b|\bopt(ing)?[ -]?out\b|\b(stop|quit) (writing|sending)\b", re.IGNORECASE
+    r"\bunsubscribe\b|\bopt(ing)?( me| us)?[ -]?out\b|\b(stop|quit) (writing|sending)\b",
+    re.IGNORECASE,
 )
 
 

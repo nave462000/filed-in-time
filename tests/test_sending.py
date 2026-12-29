@@ -16,7 +16,7 @@ from conftest import SENT_AT
 from made_up import DECEMBER_2023, MAY, chapter, write_irs_files
 from test_mail import SENDER, SETTINGS
 from test_messages import at_risk, parent
-from test_store import DRAFT, ask_to_stop
+from test_store import DRAFT, ask_to_stop, bounce_back
 
 from filed_in_time import mail, messages, sending
 from filed_in_time.deadlines import Month
@@ -175,11 +175,27 @@ def test_two_runs_at_once_send_one_copy(store: Store, monkeypatch: pytest.Monkey
     assert outbox.emails == []
 
 
-def test_a_bad_address_is_never_tried_again(store: Store) -> None:
+def test_a_bad_address_is_not_tried_again(store: Store) -> None:
     add(store, READY._replace(key="parent:0043"))
     outbox = Outbox(RefusedError("550 5.1.1 no such user"))
     assert send(store, outbox) == 0, "the second draft is for the same address"
-    assert "must be left alone: the mail server refused it" in why(store)
+    assert "must be left alone: mail to it doesn't arrive" in why(store)
+    (refusal,) = store.replies()
+    assert (refusal.failed_address, refusal.body) == (READY.address, "550 5.1.1 no such user")
+    store.sort_reply(refusal, Kind.AUTOMATIC)
+    store.finish_reply(refusal.id)
+    assert why(store) == "", "the owner knows better"
+
+
+def test_a_server_that_turns_everyone_down_is_stopped(store: Store) -> None:
+    others = [
+        READY._replace(key=f"parent:1{n:03d}", address=f"desk{n}@chess.example") for n in range(5)
+    ]
+    add(store, *others)
+    outbox = Outbox(*[RefusedError("550 5.1.1 no such user")] * 6)
+    assert send(store, outbox) == 0
+    assert len(store.sends()) == 3
+    assert "3 of 3 messages didn't arrive" in why(store)
 
 
 @pytest.mark.parametrize("said", ["553 5.7.1 Sender address rejected", "450 4.2.1 Busy"])
@@ -211,6 +227,34 @@ def test_a_request_to_stop_covers_the_address_wherever_it_is_used(store: Store) 
 def test_an_answer_ends_the_outreach(store: Store) -> None:
     reply(store, Kind.QUESTION)
     assert "They've been in touch" in why(store)
+
+
+def shares_the_address(store: Store) -> Draft:
+    """A message about another group, to the same person. The first one has gone out."""
+    store.start_send(READY, "<1@x>")
+    store.finish_send("<1@x>", "sent")
+    other = READY._replace(key="parent:0043", address=READY.address.title())
+    add(store, other)
+    assert why(store, other) == ""
+    return other
+
+
+def test_nothing_goes_to_an_address_while_an_email_about_it_is_unread(store: Store) -> None:
+    other = shares_the_address(store)
+    number = reply(store, Kind.UNSORTED)
+    assert "unread email from this address, or about it" in why(store, other)
+    store.finish_reply(number)
+    assert why(store, other) == "", "it was about the first group alone"
+    when = dt.datetime(2027, 1, 7, tzinfo=dt.UTC)
+    store.save_reply("<2@x>", "parent:9999", READY.address, when, "", "Hi", Kind.UNSORTED)
+    assert "unread email from this address, or about it" in why(store, other)
+
+
+def test_nobody_hears_twice_who_was_unhappy_the_first_time(store: Store) -> None:
+    other = shares_the_address(store)
+    reply(store, Kind.UPSET, done=True)
+    assert "they were unhappy to hear from us" in why(store, other)
+    assert "unhappy" not in why(store, answer_to(store, number=2)), "but the owner can answer"
 
 
 def test_what_looks_automatic_counts_until_the_owner_has_read_it(store: Store) -> None:
@@ -318,7 +362,7 @@ def test_no_reminder_after_a_stop_a_failed_delivery_or_a_reminder(store: Store) 
         store.start_send(draft, f"<{draft.key}@x>")
         store.finish_send(f"<{draft.key}@x>", "sent")
     assert len(sending.due_a_reminder(store, dt.date.max)) == 3
-    store.give_up_on(gone.address, "mail to it came back")
+    bounce_back(store, gone.key, gone.address)
     assert gone.key not in sending.due_a_reminder(store, dt.date.max)
     ask_to_stop(store, READY.key)
     store.start_send(other._replace(key=other.key + REMINDER), "<r@x>")
@@ -328,8 +372,8 @@ def test_no_reminder_after_a_stop_a_failed_delivery_or_a_reminder(store: Store) 
 # Answers, which go only to someone who wrote to us
 
 
-def answer_to(store: Store, address: str = "a@b.example") -> Draft:
-    number = reply(store, Kind.QUESTION)
+def answer_to(store: Store, address: str = "a@b.example", number: int = 1) -> Draft:
+    number = reply(store, Kind.QUESTION, number)
     draft = READY._replace(key=f"answer:{READY.key}:{number}", address=address, subjects=())
     add(store, draft)
     return draft
@@ -358,6 +402,24 @@ def test_an_answer_goes_only_to_the_address_that_wrote(store: Store) -> None:
     stray = READY._replace(key=f"answer:{READY.key}:99", address="a@b.example")
     add(store, stray)
     assert "only go to the address that wrote to us" in why(store, stray)
+
+
+def test_no_reminder_to_someone_we_have_answered(store: Store) -> None:
+    """Their help desk had labelled their question as automatic, and nobody changed that."""
+    store.start_send(READY, "<1@x>")
+    store.finish_send("<1@x>", "sent")
+    draft = answer_to(store)
+    question = store.reply(draft.reply_number)
+    assert question
+    store.sort_reply(question, Kind.AUTOMATIC)
+    assert send(store, Outbox()) == 1
+    assert sending.due_a_reminder(store, dt.date.max) == {}
+
+
+def test_someone_can_be_answered_at_an_address_that_failed_before(store: Store) -> None:
+    draft = answer_to(store)
+    bounce_back(store, READY.key, draft.address)
+    assert why(store, draft) == ""
 
 
 def test_an_answer_waits_if_the_email_was_about_someone_else(store: Store) -> None:
@@ -438,8 +500,6 @@ def test_what_was_sent_is_kept_as_it_was(store: Store) -> None:
         "DELETE FROM sends",
         "UPDATE sends SET state = 'refused' WHERE state = 'sent'",
         "UPDATE sends SET state = 'started' WHERE state = 'refused'",
-        "UPDATE dead_addresses SET address = 'x'",
-        "DELETE FROM dead_addresses",
     ],
 )
 def test_the_record_of_what_was_sent_cannot_be_rewritten(store: Store, change: str) -> None:
@@ -447,14 +507,16 @@ def test_the_record_of_what_was_sent_cannot_be_rewritten(store: Store, change: s
     store.finish_send("<1@x>", "sent")
     store.start_send(READY._replace(key="parent:0043"), "<2@x>")
     store.finish_send("<2@x>", "refused")
-    store.give_up_on(READY.address, "mail to it came back")
     with pytest.raises(sqlite3.IntegrityError):
         store._connection.execute(change)
 
 
 def test_stops_everything_when_too_many_bounce(store: Store) -> None:
     for number in range(40):
-        store.start_send(READY._replace(key=f"parent:1{number:03d}"), f"<{number}@x>")
+        address = f"desk{number}@league.example"
+        store.start_send(
+            READY._replace(key=f"parent:1{number:03d}", address=address), f"<{number}@x>"
+        )
         store.finish_send(f"<{number}@x>", "sent")
     bounces = [reply(store, Kind.BOUNCED, n, f"parent:1{n:03d}") for n in range(2)]
     assert why(store) == ""
@@ -536,14 +598,18 @@ def test_a_web_form_is_left_to_the_owner(store: Store) -> None:
     assert send(store, outbox) == 1
     outlook = sending.outlook(store, TODAY, NEWEST, SENDER)
     assert outlook.by_hand == [form]
-    assert sending.record_by_hand(store, form, TODAY, NEWEST, SENDER) == []
+    assert sending.record_by_hand(store, form)
     assert "It went out on" in why(store, form)
 
 
-def test_sending_by_hand_follows_the_same_rules(store: Store) -> None:
+def test_what_the_owner_sent_themselves_is_on_record_whatever_has_come_up(store: Store) -> None:
+    unapproved = READY._replace(key="parent:0043")
+    store.save([unapproved])
+    assert not sending.record_by_hand(store, unapproved)
     ask_to_stop(store, READY.key)
-    assert sending.record_by_hand(store, READY, TODAY, NEWEST, SENDER)
-    assert store.sends() == []
+    assert sending.record_by_hand(store, READY)
+    assert "It went out on" in why(store), "so it can't go out again"
+    assert not sending.record_by_hand(store, READY)
 
 
 def test_looks_groups_up_in_the_newest_files(tmp_path: Path) -> None:

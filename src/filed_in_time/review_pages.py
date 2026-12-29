@@ -498,6 +498,17 @@ def _kind(kind: Kind) -> Html:
     return _pill(kind.capitalize(), colors.get(kind, "plain"))
 
 
+def _is_from_a_person(reply: SavedReply) -> bool:
+    """Whether there may be someone at the other end to answer."""
+    return reply.from_address != "" and reply.kind is not Kind.BOUNCED
+
+
+def _sender(reply: SavedReply) -> str:
+    if reply.failed_address:
+        return f"Mail to {reply.failed_address}"
+    return reply.from_address or ("Not by email" if reply.is_by_hand else "Sender not known")
+
+
 def reply_card(reply: SavedReply, ours: Sequence[str]) -> Html:
     """What someone wrote, without the copy of our own message, which is folded away below."""
     said = new_text(reply.body, ours)
@@ -507,7 +518,7 @@ def reply_card(reply: SavedReply, ours: Sequence[str]) -> Html:
 {summary}<pre class="message">{said}</pre>
 <details><summary>The whole email</summary><pre class="message">{body}</pre></details>""",
         kind=_kind(reply.kind),
-        address=reply.from_address or ("Not by email" if reply.is_by_hand else "Sender not known"),
+        address=_sender(reply),
         received=_date(reply.received_at),
         summary=fill("<p>In short: {text}</p>", text=reply.summary) if reply.summary else Html(""),
         said=said or "(Nothing besides our own message. Check the whole email to be sure.)",
@@ -528,7 +539,7 @@ def reply_detail(
     who = _who_form(reply, names, token)
     if reply.organization or reply.done:
         forms = [
-            _settle_form(reply, token, can_answer=first is not None and reply.from_address != ""),
+            _settle_form(reply, token, first is not None and _is_from_a_person(reply)),
             fill("<details><summary>It's about someone else</summary>{who}</details>", who=who),
         ]
     else:
@@ -575,6 +586,15 @@ def _who_form(reply: SavedReply, names: Mapping[str, str], token: str) -> Html:
     )
 
 
+_EFFECTS = {
+    Kind.STOP: "We've stopped writing to them because of this. If it isn't really a request to "
+    "stop, such as a line at the end about some mailing list, say what it is instead.",
+    Kind.UPSET: "We've stopped writing to them because of this, but you can still answer.",
+    Kind.BOUNCED: "Nothing else goes to that address because of this. If it works after all, "
+    'choose "Automatic reply".',
+}
+
+
 def _settle_form(reply: SavedReply, token: str, can_answer: bool) -> Html:
     kinds = join(
         fill(
@@ -603,18 +623,15 @@ words</label></fieldset>
 <button name="then" value="answer" class="go">Draft it, for me to approve</button></details>""",
         texts=texts,
     )
-    stopped = Html(
-        """<p>We've stopped writing to them because of this. If it isn't really a request to stop,
-such as a line at the end about some mailing list, say what it is instead.</p>"""
-    )
+    effect = _EFFECTS.get(reply.kind)
     return fill(
         """<form class="card" method="post" action="/replies/{number}">{token}
-<h2>What to do</h2>{stopped}
+<h2>What to do</h2>{effect}
 <fieldset><legend>What is it?</legend>{kinds}</fieldset>{answer}
 <div class="actions"><button name="then" value="done">No answer needed</button></div></form>""",
         number=reply.id,
         token=_token(token),
-        stopped=stopped if reply.kind is Kind.STOP else Html(""),
+        effect=fill("<p>{text}</p>", text=effect) if effect else Html(""),
         kinds=kinds,
         answer=answer if can_answer else Html(""),
     )

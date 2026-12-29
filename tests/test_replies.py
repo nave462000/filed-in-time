@@ -110,8 +110,7 @@ def test_reading_the_mailbox_again_adds_nothing(store: Store) -> None:
     assert len(store.replies()) == 1
     for _ in range(2):
         collect(store, bounce())
-    entries = store._connection.execute("SELECT count(*) FROM dead_addresses").fetchone()
-    assert tuple(entries) == (1,)
+    assert len(store.replies()) == 2
 
 
 def test_knows_an_address_we_wrote_to_even_without_the_thread(store: Store) -> None:
@@ -157,7 +156,8 @@ def test_keeps_mail_it_cannot_match_for_the_owner_to_look_at(store: Store) -> No
 
 def test_our_own_copies_are_not_replies(store: Store) -> None:
     """Some providers replace our Message-ID, and some the address we send from."""
-    us = {"From": SETTINGS.from_address, "Subject": DRAFT.message.subject, "In_Reply_To": ""}
+    us = {"From": SETTINGS.from_address, "To": DRAFT.address, "In_Reply_To": ""}
+    us["Subject"] = DRAFT.message.subject
     as_sent = email(OURS, Message_ID=SENT, **us)
     other_id = email(OURS, Message_ID="<new@provider.example>", **us)
     other_sender = email(OURS, Message_ID=SENT, **(us | {"From": "pat@provider.example"}))
@@ -166,8 +166,18 @@ def test_our_own_copies_are_not_replies(store: Store) -> None:
     assert store.replies() == []
 
 
+def test_a_copy_with_another_id_still_shows_that_a_message_went_out(store: Store) -> None:
+    other = DRAFT._replace(key="parent:0043", address="other@library.example")
+    store.save([other])
+    store.start_send(other, "<9.filed-in-time@project.example>")
+    headers = {"From": SETTINGS.from_address, "Subject": DRAFT.message.subject}
+    replaced = {"Message_ID": "<new@provider.example>", "In_Reply_To": ""}
+    collect(store, email(OURS, To=other.address, **headers, **replaced))
+    assert [send.state for send in store.sends()] == ["sent", "sent"]
+
+
 def test_our_text_sent_back_to_us_is_a_reply(store: Store) -> None:
-    same_subject = {"Subject": DRAFT.message.subject}
+    same_subject = {"Subject": DRAFT.message.subject, "To": SETTINGS.from_address}
     assert collect(store, email(OURS, **same_subject)) == {Kind.UNSORTED: 1}
     group = {"From": f"'Robin' via Hello <{SETTINGS.from_address}>", "Message_ID": "<2@x.example>"}
     assert collect(store, email(OURS, Subject="Unsubscribe", **group)) == {Kind.STOP: 1}
@@ -250,6 +260,25 @@ def test_an_email_set_aside_by_mistake_can_be_taken_back(store: Store) -> None:
         "Please take us off your list.",
         "Hello, please don\N{RIGHT SINGLE QUOTATION MARK}t contact us again. Thanks, Robin",
         "Quit emailing this address",
+        "Please don't send us any more emails",
+        "Please do not send any more of these",
+        "No more emails please",
+        "Do not contact this address again",
+        "Please do not contact our organization again",
+        "Take our name off your list",
+        "Please take my email off your mailing list",
+        "Delete us from your list",
+        "Please delete my email address",
+        "Leave us alone",
+        "We are not interested",
+        "We don't want to receive these emails",
+        "I do not wish to receive further messages",
+        "Hello. Please stop this. Robin",
+        "Stop spamming us",
+        "Remove clubs@chess.example from your list",
+        "Do not email again",
+        "Please discontinue these emails",
+        "Please cease all contact",
         "Hello, how can I unsubscribe from this? Robin",
         "We'd like to opt out of this, please.",
         "Our board met and would like you to stop\ncontacting us about this. Thank you.",
@@ -382,7 +411,8 @@ Please stop writing to us.
 
 def test_reads_what_comes_after_a_photo(store: Store) -> None:
     assert collect(store, PHOTO_FIRST.encode()) == {Kind.STOP: 1}
-    assert only(store).body == "Here's our sign.\n\nPlease stop writing to us."
+    text = "Here's our sign.\n\nPlease stop writing to us."
+    assert only(store).body == f"{text}\n\n(Attached, and not opened here: sign.jpg)"
 
 
 @pytest.mark.parametrize(
@@ -420,6 +450,10 @@ def test_a_stop_in_the_subject_line_counts(store: Store) -> None:
     "text",
     [
         "Thanks! We'll file this week so this doesn't stop our grant.",
+        "How do we stop this from happening?",
+        "We don't contact the IRS often. What do we need?",
+        "Did we get a letter? I never write these things down.",
+        "Can you send more letters like this to our other clubs?",
         "Which form do we need?",
         f"Is this real?\n\nOn Tue, Jan 5, 2027, Pat Example wrote:\n{QUOTED}",
         f"Is this real?\n\n-----Original Message-----\nFrom: Pat Example\n\n{OURS}",
@@ -502,17 +536,41 @@ def test_a_help_desk_can_ask_us_to_stop(store: Store) -> None:
 
 def test_a_failed_delivery_retires_the_address_but_is_not_an_answer(store: Store) -> None:
     assert collect(store, bounce()) == {Kind.BOUNCED: 1}
-    assert store.why_never("", DRAFT.address) == "mail to it came back"
+    assert store.why_never("", DRAFT.address) == "mail to it doesn't arrive"
     assert not store.has_answered(DRAFT.key)
     assert not only(store).done, "the owner has to look at it"
 
 
+def test_the_owner_can_correct_a_failed_delivery(store: Store) -> None:
+    """Their mailbox was full for a day, say."""
+    collect(store, bounce())
+    replies.settle(store, only(store), Kind.AUTOMATIC, [], False, SENDER)
+    store.finish_reply(only(store).id)
+    assert store.why_never(DRAFT.key, DRAFT.address) == ""
+    assert not store.has_answered(DRAFT.key), "so the reminder can go"
+
+
+@pytest.mark.parametrize("address", ["", "old.treasurer@forward.example"])
+def test_a_failure_that_names_none_of_our_addresses_covers_all_we_used(
+    store: Store, address: str
+) -> None:
+    subject = {"Subject": f"Undeliverable: {DRAFT.message.subject}", "In_Reply_To": ""}
+    server = {"From": "postmaster@mail.example", "X_Failed_Recipients": address}
+    assert collect(store, email("It failed.", **subject, **server)) == {Kind.BOUNCED: 1}
+    assert store.why_never("", DRAFT.address) == "mail to it doesn't arrive"
+
+
 def test_a_failure_that_only_the_owner_can_match_retires_the_address(store: Store) -> None:
+    other = DRAFT._replace(key="parent:0043", address="other@library.example")
+    store.save([other])
+    store.start_send(other, "<9.filed-in-time@project.example>")
     assert collect(store, bounce(address="forwarded@else.example")) == {replies.NOT_MATCHED: 1}
-    assert store.why_never("", "forwarded@else.example") == "mail to it came back"
-    replies.place(store, only(store), DRAFT.key)
-    assert store.why_never("", DRAFT.address) == "mail to it came back"
+    replies.place(store, only(store), other.key)
+    assert store.why_never("", other.address) == "mail to it doesn't arrive"
     assert only(store).done
+    replies.place(store, only(store), DRAFT.key)
+    assert store.why_never("", other.address) == "", "the first choice was wrong"
+    assert store.why_never("", DRAFT.address)
 
 
 def test_a_late_delivery_is_not_a_failed_one(store: Store) -> None:
@@ -620,11 +678,46 @@ def test_reads_an_html_email_without_the_message_it_quotes() -> None:
     assert replies.new_text(body, [OURS]) == "Is this real?\n\nRobin"
 
 
-def test_attachments_are_not_opened() -> None:
+def test_names_what_it_does_not_open() -> None:
+    """A scanned letter can be all there is."""
     made = EmailMessage()
     made["From"] = "a@b.example"
-    made.add_attachment("secret plans", filename="plans.txt")
-    assert replies.read(made.as_bytes()).body == ""
+    made.set_content("")
+    for number in range(7):
+        made.add_attachment(
+            b"%PDF", maintype="application", subtype="pdf", filename=f"{number}.pdf"
+        )
+    named = "0.pdf, 1.pdf, 2.pdf, 3.pdf, 4.pdf and 2 more"
+    assert replies.read(made.as_bytes()).body == f"(Attached, and not opened here: {named})"
+
+
+def test_reads_text_that_a_mail_program_made_an_attachment(store: Store) -> None:
+    made = EmailMessage()
+    made["From"], made["In-Reply-To"] = "robin@chess.example", SENT
+    made.set_content("\n")
+    made.add_attachment("Please stop emailing us.", filename="ATT00001.txt")
+    assert collect(store, made.as_bytes()) == {Kind.STOP: 1}
+
+
+def test_keeps_what_is_only_in_the_html_version(store: Store) -> None:
+    made = EmailMessage()
+    made["From"], made["In-Reply-To"] = "robin@chess.example", SENT
+    made.set_content(QUOTED)
+    quote = "".join(f"<p>{line}</p>" for line in OURS.splitlines())
+    note = "<p>Our accountant <b>Dana</b> has it in hand.</p><table><td>Phone<td>555-0100</table>"
+    made.add_alternative(f"{note}<blockquote>{quote}</blockquote>", subtype="html")
+    collect(store, made.as_bytes())
+    said = replies.new_text(only(store).body, [OURS])
+    assert said == "Our accountant Dana has it in hand.\nPhone 555-0100"
+
+
+def test_shows_an_email_with_two_versions_only_once() -> None:
+    made = EmailMessage()
+    made["From"] = "a@b.example"
+    text = "I'm away until Monday, so please ask our treasurer, Dana, about the *form* for now."
+    made.set_content(text.replace("so please", "so\nplease"))
+    made.add_alternative(f"<p>{text.replace('*form*', '<b>form</b>')}</p>", subtype="html")
+    assert replies.read(made.as_bytes()).body == text.replace("so please", "so\nplease")
 
 
 # Sorting with Claude
