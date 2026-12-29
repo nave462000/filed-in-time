@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import textwrap
 import urllib.parse
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
-from filed_in_time import messages, survey
+from filed_in_time import answers, messages, survey
 from filed_in_time.messages import Sender
 from filed_in_time.pages import PageCheck
-from filed_in_time.store import Decision, Draft, Evidence, Finding
+from filed_in_time.replies import new_text
+from filed_in_time.sending import is_in_progress
+from filed_in_time.store import Decision, Draft, Evidence, Finding, Kind, SavedReply, Sent
+
+NOBODY = "nobody"
+"""What the form says when an email isn't about anyone we wrote to."""
 
 REJECT_REASONS = ("Wrong group", "Wrong contact", "Closed or not active", "Something else")
 
@@ -53,7 +59,7 @@ def page(title: str, body: Html, current: str = "", notice: str = "") -> Html:
 </html>
 """,
         title=title,
-        tabs=join([tab("Drafts", "/"), tab("Research", "/research")]),
+        tabs=join([tab("Drafts", "/"), tab("Replies", "/replies"), tab("Research", "/research")]),
         notice=fill('<p class="notice" role="status">{text}</p>', text=notice)
         if notice
         else Html(""),
@@ -68,20 +74,36 @@ def _token(token: str) -> Html:
 # The list of drafts
 
 
-def draft_list(drafts: Sequence[tuple[Draft, Decision | None]], sender: Sender, token: str) -> Html:
-    waiting = [pair for pair in drafts if pair[1] is None]
-    decided = [pair for pair in drafts if pair[1] is not None]
-    approved = sum(decision.verdict == "approved" for _, decision in decided if decision)
+def draft_list(
+    drafts: Sequence[tuple[Draft, Decision | None]],
+    sent: Mapping[str, Sent],
+    sender: Sender,
+    token: str,
+) -> Html:
+    gone = [pair for pair in drafts if pair[0].key in sent]
+    left = [pair for pair in drafts if pair[0].key not in sent]
+    waiting = [pair for pair in left if pair[1] is None]
+    approved = [pair for pair in left if pair[1] and pair[1].verdict == "approved"]
+    rejected = [pair for pair in left if pair[1] and pair[1].verdict == "rejected"]
     return fill(
         """<h1>Drafts</h1>
-<p>{waiting} waiting, {approved} approved, {rejected} rejected. Soonest deadline first.</p>
-{sender}{waiting_table}{decided_table}""",
+<p>{waiting} waiting, {approved} approved, {sent} sent, {rejected} rejected. Soonest deadline
+first.</p>
+{sender}{tables}""",
         waiting=len(waiting),
-        approved=approved,
-        rejected=len(decided) - approved,
+        approved=len(approved),
+        sent=len(gone),
+        rejected=len(rejected),
         sender=_sender_form(token) if sender == messages.UNKNOWN_SENDER else Html(""),
-        waiting_table=_draft_table("Waiting for you", waiting),
-        decided_table=_draft_table("Decided", decided),
+        tables=join(
+            _draft_table(title, pairs, sent)
+            for title, pairs in (
+                ("Waiting for you", waiting),
+                ("Approved", approved),
+                ("Sent", gone),
+                ("Rejected", rejected),
+            )
+        ),
     )
 
 
@@ -99,7 +121,9 @@ Nothing can be approved without them. They're kept only on this computer.</p>
     )
 
 
-def _draft_table(title: str, drafts: Sequence[tuple[Draft, Decision | None]]) -> Html:
+def _draft_table(
+    title: str, drafts: Sequence[tuple[Draft, Decision | None]], sent: Mapping[str, Sent]
+) -> Html:
     if not drafts:
         return Html("")
     rows = join(
@@ -110,7 +134,7 @@ def _draft_table(title: str, drafts: Sequence[tuple[Draft, Decision | None]]) ->
             organization=draft.organization,
             recipient=draft.recipient,
             due=_date(draft.due),
-            status=_status(draft, decision),
+            status=_status(draft, decision, sent.get(draft.key)),
         )
         for draft, decision in drafts
     )
@@ -123,7 +147,11 @@ def _draft_table(title: str, drafts: Sequence[tuple[Draft, Decision | None]]) ->
     )
 
 
-def _status(draft: Draft, decision: Decision | None) -> Html:
+def _status(draft: Draft, decision: Decision | None, sent: Sent | None) -> Html:
+    if sent:
+        if sent.state == "started":
+            return _pill("Did it go out?", "warn")
+        return _pill(f"Sent {_date(sent.day)}", "good")
     if decision:
         kind = "good" if decision.verdict == "approved" else "bad"
         return _pill(decision.verdict.capitalize(), kind)
@@ -143,7 +171,21 @@ def draft_path(draft: Draft) -> str:
 # One draft beside its evidence
 
 
-def draft_detail(draft: Draft, decision: Decision | None, token: str) -> Html:
+def draft_detail(
+    draft: Draft,
+    decision: Decision | None,
+    sent: Sent | None,
+    reasons: Sequence[str],
+    answers_to: Html | None,
+    token: str,
+) -> Html:
+    """`reasons` are why it can't go out yet. `answers_to` shows the reply that an answer is for."""
+    if sent:
+        actions = _after_sending(draft, sent, token)
+    else:
+        ready = decision is not None and decision.verdict == "approved"
+        next_step = _next_step(draft, reasons, token) if ready else Html("")
+        actions = join([next_step, _actions(draft, decision, token)])
     return fill(
         """<p><a href="/">All drafts</a></p>
 <h1>{organization} {status}</h1>
@@ -154,19 +196,19 @@ def draft_detail(draft: Draft, decision: Decision | None, token: str) -> Html:
 {problems}<pre class="message">{body}</pre>
 {actions}
 </section>
-<section aria-label="Evidence"><h2>Evidence</h2>{evidence}
+<section aria-label="Evidence">{evidence}
 <p class="quiet">IRS files as of {as_of}. First deadline {due}.</p></section>
 </div>""",
         organization=draft.organization,
-        status=_status(draft, decision),
+        status=_status(draft, decision, sent),
         recipient=draft.recipient,
         address=draft.address,
         channel=draft.channel,
         subject=draft.message.subject,
         body=draft.message.body,
         problems=_problems(draft) if decision is None else Html(""),
-        actions=_actions(draft, decision, token),
-        evidence=_evidence(draft.evidence),
+        actions=actions,
+        evidence=answers_to or join([Html("<h2>Evidence</h2>"), _evidence(draft.evidence)]),
         as_of=_date(draft.as_of),
         due=_date(draft.due),
     )
@@ -217,6 +259,73 @@ def _actions(draft: Draft, decision: Decision | None, token: str) -> Html:
     )
 
 
+def _next_step(draft: Draft, reasons: Sequence[str], token: str) -> Html:
+    if reasons:
+        return fill(
+            """<div class="card warn"><h2>Approved, but it can't go out</h2>
+<ul>{reasons}</ul></div>""",
+            reasons=join(fill("<li>{text}</li>", text=text) for text in reasons),
+        )
+    record = fill(
+        """<form method="post" action="{path}/sent">{token}
+<button>I've sent this myself</button></form>""",
+        path=draft_path(draft),
+        token=_token(token),
+    )
+    if draft.channel == "web form":
+        return fill(
+            """<div class="card"><h2>Ready for you to send</h2>
+<p>Open {form}, paste in the message above, and send it. Then come back and record it here.</p>
+{record}</div>""",
+            form=_link(draft.address),
+            record=record,
+        )
+    return fill(
+        """<div class="card"><h2>Ready to go out</h2>
+<p><code>filed-in-time send</code> lists everything that's ready. If you'd rather send this one from
+your own mail program, record it here afterwards.</p>{record}</div>""",
+        record=record,
+    )
+
+
+def _after_sending(draft: Draft, sent: Sent, token: str) -> Html:
+    path = draft_path(draft)
+    day = _date(sent.day)
+    if is_in_progress(sent):
+        return Html(
+            """<div class="card"><h2>On its way, or cut off a moment ago</h2>
+<p>Look again in ten minutes. If nobody knows by then whether it went out, this page will ask
+you.</p></div>"""
+        )
+    if sent.state == "started":
+        return fill(
+            """<form class="card warn" method="post" action="{path}/settle">{token}
+<h2>Did this go out?</h2>
+<p>Something went wrong while it was being sent on {day}. Look for it in your Sent folder, but some
+providers don't keep a copy there. If you can't tell, say yes. A message that's missed does less
+harm than one that comes twice.</p>
+<div class="actions"><button name="went_out" value="yes">Yes, it went out</button>
+<button name="went_out" value="no">No, it didn't</button></div></form>""",
+            path=path,
+            token=_token(token),
+            day=day,
+        )
+    return fill(
+        """<p>{who} on {day}.</p>
+<details><summary>They got in touch another way</summary>
+<form method="post" action="{path}/heard">{token}
+<p>Replies by email are found on their own. Record a call or anything else here, because either
+answer ends our outreach to them.</p>
+<label>Note, if you like <input name="note"></label>
+<div class="actions"><button name="stop" value="no">They answered</button>
+<button name="stop" value="yes">They asked us to stop</button></div></form></details>""",
+        who="Sent" if sent.method == "email" else "You sent this",
+        day=day,
+        path=path,
+        token=_token(token),
+    )
+
+
 def _reject_form(path: str, token: str) -> Html:
     choices = join(
         fill(
@@ -227,7 +336,8 @@ def _reject_form(path: str, token: str) -> Html:
         for reason in REJECT_REASONS
     )
     return fill(
-        """<details><summary>Reject</summary><form method="post" action="{path}/reject">{token}
+        """<details class="reject"><summary>Reject</summary>
+<form method="post" action="{path}/reject">{token}
 <fieldset><legend>Why?</legend>{choices}</fieldset>
 <label>Note, if you like <input name="note"></label>
 <button>Reject</button></form></details>""",
@@ -292,6 +402,238 @@ def _link(url: str) -> Html:
         '<a href="{url}" target="_blank" rel="noopener noreferrer">{host}</a>',
         url=url,
         host=parts.hostname or url,
+    )
+
+
+# Replies
+
+
+def reply_list(replies: Sequence[SavedReply], names: Mapping[str, str], token: str) -> Html:
+    if not replies:
+        return Html("<h1>Replies</h1><p>None yet. docs/sending.md explains how to fetch them.</p>")
+    unmatched = [reply for reply in replies if not reply.done and not reply.organization]
+    waiting = [reply for reply in replies if not reply.done and reply.organization]
+    return fill(
+        "<h1>Replies</h1><p>{waiting} to read, {done} dealt with. Newest first.</p>{tables}",
+        waiting=len(waiting) + len(unmatched),
+        done=len(replies) - len(waiting) - len(unmatched),
+        tables=join(
+            [
+                _unmatched(unmatched, token),
+                _reply_table("To read", waiting, names),
+                _reply_table("Dealt with", [reply for reply in replies if reply.done], names),
+            ]
+        ),
+    )
+
+
+def _unmatched(replies: Sequence[SavedReply], token: str) -> Html:
+    """The emails that hold everything back, with a quick way to clear those that needn't."""
+    if not replies:
+        return Html("")
+    rows = join(
+        fill(
+            """<tr><td><input type="checkbox" name="reply_{number}"
+aria-label="Set aside {address}"></td>
+<td><a href="/replies/{number}">{address}</a></td><td>{kind}</td>
+<td>{subject}<br><span class="quiet">{start}</span></td><td class="date">{received}</td></tr>""",
+            number=reply.id,
+            address=reply.from_address or "Sender not known",
+            kind=_kind(reply.kind),
+            subject=reply.subject or "(No subject)",
+            start=textwrap.shorten(reply.body, 120, placeholder=" ..."),
+            received=_date(reply.received_at),
+        )
+        for reply in replies
+    )
+    return fill(
+        """<form class="card warn" method="post" action="/replies/aside">{token}
+<h2>Nothing goes out until you've looked at these</h2>
+<p>The program can't tell who they're about. Open any that could be from someone we wrote to. Tick
+the others, such as ads.</p>
+<div class="scroll"><table class="replies unmatched">
+<thead><tr><th><span class="hidden">Set aside</span></th><th>From</th><th>What it is</th>
+<th>In short</th><th>Received</th></tr></thead><tbody>{rows}</tbody></table></div>
+<button>Set aside the ones I ticked</button></form>""",
+        token=_token(token),
+        rows=rows,
+    )
+
+
+def _reply_table(title: str, replies: Sequence[SavedReply], names: Mapping[str, str]) -> Html:
+    if not replies:
+        return Html("")
+    rows = join(
+        fill(
+            """<tr><td><a href="/replies/{number}">{organization}</a></td><td>{kind}</td>
+<td>{summary}</td><td class="date">{received}</td></tr>""",
+            number=reply.id,
+            organization=names.get(reply.organization, reply.organization) or "Nobody we wrote to",
+            kind=_kind(reply.kind),
+            summary=reply.summary or reply.subject,
+            received=_date(reply.received_at),
+        )
+        for reply in replies
+    )
+    return fill(
+        """<h2>{title}</h2><div class="scroll"><table class="replies">
+<thead><tr><th>Organization</th><th>What it is</th><th>In short</th><th>Received</th></tr></thead>
+<tbody>{rows}</tbody></table></div>""",
+        title=title,
+        rows=rows,
+    )
+
+
+def _kind(kind: Kind) -> Html:
+    colors = {
+        Kind.UNSORTED: "warn",
+        Kind.QUESTION: "warn",
+        Kind.DOUBTS: "warn",
+        Kind.STOP: "bad",
+        Kind.UPSET: "bad",
+        Kind.BOUNCED: "bad",
+        Kind.WILL_FILE: "good",
+        Kind.FILED: "good",
+    }
+    return _pill(kind.capitalize(), colors.get(kind, "plain"))
+
+
+def _is_from_a_person(reply: SavedReply) -> bool:
+    """Whether there may be someone at the other end to answer."""
+    return reply.from_address != "" and reply.kind is not Kind.BOUNCED
+
+
+def _sender(reply: SavedReply) -> str:
+    if reply.failed_address:
+        return f"Mail to {reply.failed_address}"
+    return reply.from_address or ("Not by email" if reply.is_by_hand else "Sender not known")
+
+
+def reply_card(reply: SavedReply, ours: Sequence[str]) -> Html:
+    """What someone wrote, without the copy of our own message, which is folded away below."""
+    said = new_text(reply.body, ours)
+    return fill(
+        """<h2>What they wrote</h2>
+<p>{kind} <span class="address">{address}</span> <span class="quiet">{received}</span></p>
+{summary}<pre class="message">{said}</pre>
+<details><summary>The whole email</summary><pre class="message">{body}</pre></details>""",
+        kind=_kind(reply.kind),
+        address=_sender(reply),
+        received=_date(reply.received_at),
+        summary=fill("<p>In short: {text}</p>", text=reply.summary) if reply.summary else Html(""),
+        said=said or "(Nothing besides our own message. Check the whole email to be sure.)",
+        body=reply.body,
+    )
+
+
+def reply_detail(
+    reply: SavedReply,
+    ours: Sequence[str],
+    first: Draft | None,
+    answer: Draft | None,
+    names: Mapping[str, str],
+    token: str,
+) -> Html:
+    """`ours` is what we wrote to them. `names` are all the organizations it could be about."""
+    links = [(first, "Our message to them"), (answer, "Our answer")]
+    who = _who_form(reply, names, token)
+    if reply.organization or reply.done:
+        forms = [
+            _settle_form(reply, token, first is not None and _is_from_a_person(reply)),
+            fill("<details><summary>It's about someone else</summary>{who}</details>", who=who),
+        ]
+    else:
+        forms = [
+            fill(
+                """<div class="card warn"><h2>Who is this about?</h2>
+<p>The program can't tell. It could be a request to stop, so nothing else goes out until you've
+said.</p>{who}</div>""",
+                who=who,
+            )
+        ]
+    return fill(
+        """<p><a href="/replies">All replies</a></p>
+<h1>{organization}</h1>
+<div class="columns"><section aria-label="Reply">{card}</section>
+<section aria-label="What to do">{forms}{links}</section></div>""",
+        organization=first.organization if first else reply.subject or "An email",
+        card=reply_card(reply, ours),
+        forms=join(forms),
+        links=join(
+            fill('<p><a href="{path}">{label}</a></p>', path=draft_path(draft), label=label)
+            for draft, label in links
+            if draft
+        ),
+    )
+
+
+def _who_form(reply: SavedReply, names: Mapping[str, str], token: str) -> Html:
+    options = join(
+        fill('<option value="{key}">{name}</option>', key=key, name=name)
+        for key, name in sorted(names.items(), key=lambda pair: pair[1])
+        if key != reply.organization
+    )
+    return fill(
+        """<form method="post" action="/replies/{number}/place">{token}
+<label>Organization <select name="organization" required>
+<option value="" disabled selected>Choose one</option>{options}
+<option value="{nobody}">Nobody we wrote to</option></select></label>
+<button>Save</button></form>""",
+        number=reply.id,
+        token=_token(token),
+        options=options,
+        nobody=NOBODY,
+    )
+
+
+_EFFECTS = {
+    Kind.STOP: "We've stopped writing to them because of this. If it isn't really a request to "
+    "stop, such as a line at the end about some mailing list, say what it is instead.",
+    Kind.UPSET: "We've stopped writing to them because of this, but you can still answer.",
+    Kind.BOUNCED: "Nothing else goes to that address because of this. If it works after all, "
+    'choose "Automatic reply".',
+}
+
+
+def _settle_form(reply: SavedReply, token: str, can_answer: bool) -> Html:
+    kinds = join(
+        fill(
+            '<label class="choice"><input type="radio" name="kind" value="{kind}" required'
+            "{checked}> {label}</label>",
+            kind=kind,
+            label=kind.capitalize(),
+            checked=Html(" checked") if kind is reply.kind else Html(""),
+        )
+        for kind in Kind
+        if kind is not Kind.UNSORTED and (kind is not Kind.BOUNCED or reply.kind is kind)
+    )
+    texts = join(
+        fill(
+            '<label class="choice"><input type="checkbox" name="text_{key}"> {when}</label>',
+            key=key,
+            when=text.when,
+        )
+        for key, text in answers.TEXTS.items()
+    )
+    answer = fill(
+        """<details><summary>Write an answer</summary>
+<fieldset><legend>Reviewed texts to put in it</legend>{texts}
+<label class="choice"><input type="checkbox" name="needs_own_words"> Something else, in my own
+words</label></fieldset>
+<button name="then" value="answer" class="go">Draft it, for me to approve</button></details>""",
+        texts=texts,
+    )
+    effect = _EFFECTS.get(reply.kind)
+    return fill(
+        """<form class="card" method="post" action="/replies/{number}">{token}
+<h2>What to do</h2>{effect}
+<fieldset><legend>What is it?</legend>{kinds}</fieldset>{answer}
+<div class="actions"><button name="then" value="done">No answer needed</button></div></form>""",
+        number=reply.id,
+        token=_token(token),
+        effect=fill("<p>{text}</p>", text=effect) if effect else Html(""),
+        kinds=kinds,
+        answer=answer if can_answer else Html(""),
     )
 
 

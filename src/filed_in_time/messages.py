@@ -1,7 +1,8 @@
 """Write the messages, from fixed wording and facts in the IRS files.
 
-Everything a message says about filing comes from filing_instructions.txt. A person has read that
-text against irs.gov, and REVIEWED records which version they read. No AI model writes any of it.
+Everything a first message says about filing comes from filing_instructions.txt, which was checked
+line by line against irs.gov. REVIEWED records which version was checked. Nothing a model writes
+while the program runs ever goes into a message.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import hashlib
 import json
 import re
 import tomllib
+import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from importlib import resources
@@ -102,14 +104,19 @@ def to_parent(
     sender: Sender,
     as_of: dt.date,
     note: str = "",
+    first_sent: dt.date | None = None,
 ) -> Message:
     """One email to a head office, listing its own chapters and no one else's.
 
     `chapters` is what the parent calls them, in the plural: clubs, councils, posts. `note` is one
-    more sentence of fact about this parent, for the owner to check like the rest.
+    more sentence of fact about this parent, for the owner to check like the rest. `first_sent`
+    makes it a reminder.
     """
     chapter = chapters.removesuffix("s")
     count = len(parent.at_risk)
+    them, are, their, these = (
+        (chapter, "is", "its", "this") if count == 1 else (chapters, "are", "their", "these")
+    )
     listed = sorted(
         parent.at_risk, key=lambda c: (c.due, c.group.state, c.group.city, c.group.chapter)
     )
@@ -118,14 +125,14 @@ def to_parent(
         chapters=chapters,
         last_filed=listed[0].last_filed.year,
         lost=parent.lost,
-        lost_on=_long(loss_deadline(BACKTEST_LAST_FILED).due),
+        lost_on=long_date(loss_deadline(BACKTEST_LAST_FILED).due),
     )
 
     parts = [
-        "Hello,",
-        f"{count} {name} {chapters} are on course to lose their federal tax-exempt status"
-        f"{_deadlines(listed)}. That's what public IRS files show as of {_long(as_of)}. "
-        f"The {chapters} are listed at the end of this email.",
+        *_opening(first_sent),
+        f"{count} {name} {them} {are} on course to lose {their} federal tax-exempt status"
+        f"{_deadlines(listed)}. That's what public IRS files show as of {long_date(as_of)}. "
+        f"The {them} {are} listed at the end of this email.",
         " ".join(filter(None, [request, note])),
         *_patterns(parent, chapters),
     ]
@@ -136,34 +143,54 @@ def to_parent(
             INSTRUCTIONS,
         ]
     parts += [
-        _who_we_are(f"these {chapters}", sender, as_of),
-        f"THE {count} {chapters.upper()}\n\n" + "\n".join(map(_line, listed)),
+        about_us(_found(f"{these} {them}", as_of), sender),
+        f"THE {count} {them.upper()}\n\n" + "\n".join(map(_line, listed)),
     ]
-    return Message(
-        f"{count} {name} {chapters} could lose their tax-exempt status by {_long(listed[-1].due)}",
-        "\n\n".join(parts) + "\n",
-    )
+    last = long_date(listed[-1].due)
+    subject = f"{count} {name} {them} could lose {their} tax-exempt status by {last}"
+    return Message(_titled(subject, first_sent), "\n\n".join(parts) + "\n")
 
 
-def to_group(target: Target, name: str, found_on: str, sender: Sender) -> Message:
-    """One email to one group, at an address found on the site `found_on`."""
-    due = _long(target.due)
+def to_group(
+    target: Target, name: str, found_on: str, sender: Sender, first_sent: dt.date | None = None
+) -> Message:
+    """One email to one group, at an address found on the site `found_on`.
+
+    `first_sent` makes it a reminder.
+    """
+    due = long_date(target.due)
     place = f"{target.city.title()}, {target.state}"
     ein = f"{target.ein[:2]}-{target.ein[2:]}"
     parts = [
-        "Hello,",
+        *_opening(first_sent),
         f"{name} (EIN {ein}, {place}) is on course to lose its federal tax-exempt status on {due}, "
         "because the IRS has no recent yearly filing from it. The last one on file is for "
         f"{_year(target.last_filed)}. That's what public IRS files show as of "
-        f"{_long(target.as_of)}.",
+        f"{long_date(target.as_of)}.",
         "One filing before that date is enough to stop this. After that, the group would have to "
         "apply to the IRS again and pay a fee.",
         "If someone else handles the group's paperwork, could you pass this on to them?",
         INSTRUCTIONS,
-        _who_we_are("your group", sender, target.as_of, f"We found this address on {found_on}."),
+        about_us(
+            _found("your group", target.as_of, f"We found this address on {found_on}."), sender
+        ),
     ]
     subject = f"{name} could lose its tax-exempt status on {due}"
-    return Message(subject, "\n\n".join(parts) + "\n")
+    return Message(_titled(subject, first_sent), "\n\n".join(parts) + "\n")
+
+
+def _opening(first_sent: dt.date | None) -> list[str]:
+    if first_sent is None:
+        return ["Hello,"]
+    return [
+        "Hello,",
+        f"We wrote to you about this on {long_date(first_sent)}. This is the only reminder we'll "
+        "send.",
+    ]
+
+
+def _titled(subject: str, first_sent: dt.date | None) -> str:
+    return f"Reminder: {subject}" if first_sent else subject
 
 
 _SMALL_WORDS = {"a", "an", "and", "at", "for", "in", "of", "on", "or", "the", "to", "with"}
@@ -201,8 +228,8 @@ def _deadlines(listed: Sequence[AtRisk]) -> str:
     """When they're due, with a count for each date if there are several."""
     counts = sorted(Counter(chapter.due for chapter in listed).items())
     if len(counts) == 1:
-        return f" on {_long(counts[0][0])}"
-    each = [f"{number} on {_long(due)}" for due, number in counts]
+        return f" on {long_date(counts[0][0])}"
+    each = [f"{number} on {long_date(due)}" for due, number in counts]
     return f": {', '.join(each[:-1])} and {each[-1]}"
 
 
@@ -225,15 +252,22 @@ def _patterns(parent: Parent, chapters: str) -> list[str]:
     return [" ".join(found)] if found else []
 
 
-def _who_we_are(subject: str, sender: Sender, as_of: dt.date, source: str = "") -> str:
-    found = f"We found {subject} in public IRS files dated {_long(as_of)}."
+def _found(subject: str, as_of: dt.date, source: str = "") -> str:
+    found = f"We found {subject} in public IRS files dated {long_date(as_of)}."
+    return (
+        f"{' '.join(filter(None, [found, source]))} New filings take weeks to show up in those "
+        "files, so please ignore this if it's already done."
+    )
+
+
+def about_us(why: str, sender: Sender) -> str:
+    """Ends every message: who we are, why we wrote, how to stop us, and a real name and address."""
     return (
         "WHO WE ARE\n\n"
         "Filed in Time is an independent, open-source project that looks for small nonprofits "
         f"about to lose their status for not filing: {PROJECT_URL}\n"
         f"{NOT_THE_IRS} {NEVER_ASKS}\n\n"
-        f"{' '.join(filter(None, [found, source]))} New filings take weeks to show up in those "
-        "files, so please ignore this if it's already done.\n\n"
+        f"{why}\n\n"
         f"{OPT_OUT}\n\n"
         f"{sender.name}\n{sender.postal_address}"
     )
@@ -250,7 +284,7 @@ def _line(chapter: AtRisk) -> str:
     label = f"No. {number.group()}" if number else group.chapter or group.name
     return (
         f"- {label}, {group.city.title()}, {group.state}, EIN {group.ein[:2]}-{group.ein[2:]}: "
-        f"last filed for {_year(chapter.last_filed)}, due {_long(chapter.due)}"
+        f"last filed for {_year(chapter.last_filed)}, due {long_date(chapter.due)}"
     )
 
 
@@ -260,7 +294,7 @@ def _year(year_end: Month) -> str:
     return f"the year ending {dt.date(year_end.year, year_end.month, 1):%B %Y}"
 
 
-def _long(day: dt.date) -> str:
+def long_date(day: dt.date) -> str:
     return f"{day:%B} {day.day}, {day.year}"
 
 
@@ -283,7 +317,7 @@ def problems(message: Message, as_of: dt.date) -> list[str]:
             ("It doesn't say it isn't from the IRS.", NOT_THE_IRS),
             ("It doesn't promise never to ask for money, logins or documents.", NEVER_ASKS),
             ("It doesn't say how to opt out.", OPT_OUT),
-            ("It doesn't say what date the IRS files are from.", _long(as_of)),
+            ("It doesn't say what date the IRS files are from.", long_date(as_of)),
         )
         if required not in message.body
     ]
@@ -296,7 +330,34 @@ def problems(message: Message, as_of: dt.date) -> list[str]:
     ]
     found += [f"It still has a blank to fill in: {gap}" for gap in _PLACEHOLDER.findall(text)]
     found += [f'It seems to ask for something: "{word}"' for word in _requests(message.body)]
+    if message.subject != " ".join(message.subject.split()) or not message.subject.isprintable():
+        found.append("Its subject isn't one line of ordinary text.")
+    if any(unicodedata.category(c) in ("Cc", "Cs") and c not in "\n\t" for c in message.body):
+        found.append("It has a hidden character that can't be sent.")
     return found
+
+
+_WORD = r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+"
+_EMAIL = re.compile(
+    rf"{_WORD}(\.{_WORD})*@([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+([a-z]{{2,}}|xn--[a-z0-9-]+)",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def is_email_address(text: str) -> bool:
+    """Whether this is one complete address, in the plain form every mail server takes.
+
+    Rarer forms, such as office(main)@x.example, can reach someone else than they seem to.
+    """
+    return len(text) <= 254 and _EMAIL.fullmatch(text) is not None
+
+
+def same_address(text: str) -> str:
+    """The same for two ways of writing one address, so they can be compared."""
+    text = text.strip().lower()
+    if text.startswith(("http://", "https://")):
+        text = text.partition("://")[2].removeprefix("www.").partition("#")[0].rstrip("/")
+    return text
 
 
 def fingerprint(channel: str, address: str, message: Message) -> str:

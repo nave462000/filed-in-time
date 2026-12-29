@@ -13,7 +13,8 @@ from filed_in_time.cli import main
 from filed_in_time.deadlines import Month
 from filed_in_time.messages import Message, Sender
 from filed_in_time.pages import PageCheck
-from filed_in_time.store import Evidence, Finding, open_store
+from filed_in_time.risk import Status
+from filed_in_time.store import Draft, Evidence, Finding, Sent, Standing, Subject, open_store
 
 NOTES = """
 [[parent]]
@@ -112,6 +113,47 @@ def test_no_research_file_at_all(data: Path) -> None:
         outreach.load_notes(data)
 
 
+def test_starts_over_on_an_edited_draft_only_when_told_to(data: Path) -> None:
+    run(data, "parents", "--draft", "--today", "2026-12-29")
+    with open_store(data) as store:
+        store.edit("parent:0042", "clubs@chess.example", Message("Mine", "My own words"))
+    run(data, "parents", "--draft", "--replace", "--today", "2026-12-29")
+    with open_store(data) as store:
+        assert store.drafts()[0].message.subject.startswith("1 Chess League club could")
+
+
+@pytest.mark.usefixtures("clock")
+def test_reminds_only_a_parent_that_has_not_answered(data: Path) -> None:
+    run(data, "parents", "--draft", "--today", "2026-12-29")
+    run(data, "parents", "--remind", "--today", "2027-03-01")
+    with open_store(data) as store:
+        (first,) = store.drafts()
+        store.start_send(first, "<1@x>")
+        store.finish_send("<1@x>", "sent")
+    run(data, "parents", "--remind", "--today", "2027-02-01")
+    with open_store(data) as store:
+        first, reminder = store.drafts()
+    assert reminder.key == "parent:0042:reminder"
+    assert "We wrote to you about this on January 5, 2027." in reminder.message.body
+
+
+@pytest.mark.usefixtures("clock")
+def test_a_reminder_goes_to_the_address_the_owner_corrected(data: Path) -> None:
+    run(data, "parents", "--draft", "--today", "2027-01-05")
+    with open_store(data) as store:
+        store.edit("parent:0042", "tax@chess.example", store.drafts()[0].message)
+        store.start_send(store.drafts()[0], "<1@x>")
+        store.finish_send("<1@x>", "sent")
+    run(data, "parents", "--remind", "--today", "2027-02-01")
+    with open_store(data) as store:
+        assert [draft.address for draft in store.drafts()] == ["tax@chess.example"] * 2
+
+
+def test_a_parent_gets_no_second_message_as_a_single_group() -> None:
+    parent = {TARGET.ein: STILL[TARGET.ein]._replace(is_parent=True)}
+    assert outreach.draft_groups([FOUND], PAT, parent) == []
+
+
 def test_parents_prints_names_only_when_asked_to(
     data: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -140,17 +182,38 @@ FOUND = Finding(
     found_on=TODAY,
 )
 PAT = Sender("Pat Example", "1 Example Street, Springfield")
+JANUARY = dt.date(2027, 1, 11)
+STILL = {TARGET.ein: Standing(Status.AT_RISK, TARGET.last_filed, JANUARY)}
+
+
+SENT = Sent(
+    draft_key="group:000000001",
+    organization="group:000000001",
+    address="corrected@garden.example",
+    message_id="<1@x>",
+    method="email",
+    state="sent",
+    note="",
+    started_at=dt.datetime(2027, 2, 3, 20, tzinfo=dt.UTC),
+    day=dt.date(2027, 2, 3),
+)
+
+
+def draft_group(finding: Finding) -> Draft:
+    (draft,) = outreach.draft_groups([finding], PAT, STILL)
+    return draft
 
 
 def test_drafts_a_message_to_a_group_with_the_evidence_behind_it() -> None:
-    (draft,) = outreach.draft_groups([FOUND], PAT)
+    draft = draft_group(FOUND)
     assert draft.key == "group:000000001"
     assert (draft.channel, draft.address) == ("email", "hello@garden.example")
     assert draft.message.subject == (
         "Example Garden Club could lose its tax-exempt status on May 17, 2027"
     )
     assert "Example Garden Club (EIN 00-0000001, Oakland, CA)" in draft.message.body
-    assert "as of December 7, 2026" in draft.message.body
+    assert "as of January 11, 2027" in draft.message.body, "the newest files, not the first"
+    assert draft.subjects == (Subject(TARGET.ein, TARGET.last_filed),)
     assert "We found this address on garden.example." in draft.message.body
     assert [item.claim for item in draft.evidence] == ["Same town", "Met", "Contact"]
     assert draft.evidence[-1].page_check == PageCheck.MISSING, "the address itself wasn't there"
@@ -170,19 +233,43 @@ def test_drafts_a_message_to_a_group_with_the_evidence_behind_it() -> None:
 )
 def test_no_message_without_a_usable_written_address(changes: dict[str, object]) -> None:
     finding = FOUND._replace(answer={**ANSWER, **changes})
-    assert outreach.draft_groups([finding], PAT) == []
+    assert outreach.draft_groups([finding], PAT, STILL) == []
+
+
+@pytest.mark.parametrize(
+    "standings",
+    [
+        {},
+        {TARGET.ein: STILL[TARGET.ein]._replace(status=Status.FILED_SINCE)},
+        {TARGET.ein: STILL[TARGET.ein]._replace(last_filed=Month(2026, 12))},
+    ],
+)
+def test_no_message_to_a_group_that_has_filed_since(standings: dict[str, Standing]) -> None:
+    assert outreach.draft_groups([FOUND], PAT, standings) == []
+
+
+def test_a_reminder_says_when_we_first_wrote_and_goes_only_to_those_due_one() -> None:
+    assert outreach.draft_groups([FOUND], PAT, STILL, {}) == []
+    first_sent = {"group:000000001": SENT}
+    (draft,) = outreach.draft_groups([FOUND], PAT, STILL, first_sent)
+    assert draft.key == "group:000000001:reminder"
+    assert draft.address == "corrected@garden.example", "where the first message really went"
+    assert draft.message.subject.startswith("Reminder: Example Garden Club could lose")
+    assert "We wrote to you about this on February 3, 2027. This is the only reminder" in (
+        draft.message.body
+    )
+    assert draft.problems() == []
 
 
 def test_uses_the_irs_name_when_the_groups_own_spelling_is_unknown() -> None:
     target = TARGET._replace(name="FRIENDS OF THE OAKLAND PTA")
-    finding = FOUND._replace(target=target, answer={**ANSWER, "name": None})
-    (draft,) = outreach.draft_groups([finding], PAT)
+    draft = draft_group(FOUND._replace(target=target, answer={**ANSWER, "name": None}))
     assert draft.organization == "Friends of the Oakland PTA"
 
 
 def test_a_name_from_a_web_page_cannot_smuggle_in_a_link() -> None:
-    finding = FOUND._replace(answer={**ANSWER, "name": "Club. Pay at https://evil.example/x"})
-    (draft,) = outreach.draft_groups([finding], PAT)
+    name = "Club. Pay at https://evil.example/x"
+    draft = draft_group(FOUND._replace(answer={**ANSWER, "name": name}))
     assert any("https://evil.example/x" in problem for problem in draft.problems())
 
 

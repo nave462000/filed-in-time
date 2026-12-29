@@ -9,9 +9,10 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from statistics import median
 from typing import TYPE_CHECKING, Any
 
-from filed_in_time import pages, research
+from filed_in_time import claude, pages, research
+from filed_in_time.claude import Reply
 from filed_in_time.pages import PageCheck
-from filed_in_time.research import Reply, Target
+from filed_in_time.research import Target
 from filed_in_time.store import Finding, Store
 
 if TYPE_CHECKING:
@@ -65,12 +66,12 @@ def run(
                 error = future.exception()
                 if error:
                     # Stop, but let the calls still in progress finish: they're already paid for.
-                    lost = RESERVE if research.may_have_cost(error) else 0.0
-                    store.record_call(target, Reply(None, type(error).__name__, lost, {}, ""))
+                    lost = RESERVE if claude.may_have_cost(error) else 0.0
+                    store.record_call(target.ein, Reply(None, type(error).__name__, lost, {}, ""))
                     failure = failure or error
                     continue
                 reply, checks = future.result()
-                store.record_call(target, reply)
+                store.record_call(target.ein, reply)
                 if reply.answer:
                     store.save_finding(target, reply.answer, checks)
                 say(f"{_outcome(reply)}  ${reply.cost:.3f}  total ${store.spent():.2f}")

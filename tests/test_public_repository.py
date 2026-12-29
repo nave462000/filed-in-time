@@ -69,5 +69,18 @@ def test_no_email_addresses_or_phone_numbers() -> None:
     ]
 
 
+def test_git_ignores_private_files_wherever_they_end_up() -> None:
+    """The data folder is made wherever the program runs, which may not be the top folder."""
+    private = ["data/sender.toml", "docs/data/x.txt", "src/sender.toml", "a/b/mail.toml"]
+    command = ["git", "check-ignore", *private, "docs/x.sqlite3", "parents.toml"]
+    try:
+        listing = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True)  # noqa: S603
+    except (OSError, subprocess.CalledProcessError) as error:
+        if "not a git repository" in str(getattr(error, "stderr", "")):
+            pytest.skip("not a git checkout")
+        raise
+    assert len(listing.stdout.splitlines()) == 6
+
+
 def test_no_secrets() -> None:
     assert not [place for place, line in lines() if SECRET.search(line)]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import html
 import http.client
 import re
 import threading
@@ -16,11 +18,12 @@ from fake_claude import ANSWER
 from test_messages import AS_OF
 from test_outreach import FOUND
 from test_research import TARGET
-from test_store import DRAFT
+from test_sending import NEWEST, ONE, STILL, TODAY
+from test_store import DRAFT, bounce_back
 
-from filed_in_time import messages, review
+from filed_in_time import answers, messages, review
 from filed_in_time.messages import UNKNOWN_SENDER
-from filed_in_time.store import Draft, Evidence, open_store
+from filed_in_time.store import Draft, Evidence, Kind, Sent, open_store
 
 
 class Reply(NamedTuple):
@@ -68,7 +71,7 @@ def data(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def browser(data: Path) -> Iterator[Browser]:
-    server = review.make_server(data, port=0)
+    server = review.make_server(data, 0, newest=lambda store: NEWEST, today=lambda: TODAY)
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     yield Browser(server)
     server.shutdown()
@@ -234,3 +237,263 @@ def test_checking_research_by_hand(browser: Browser, data: Path) -> None:
         check = store.findings()[0].hand_check
     assert check
     assert (check.same_group, check.usable, check.note) == ("yes", "no", "Old address")
+
+
+# After approval
+
+
+def ready(data: Path, browser: Browser, **changes: object) -> None:
+    """Approve a draft that nothing holds back."""
+    draft = DRAFT._replace(subjects=(ONE,), **changes)  # type: ignore[arg-type]
+    with open_store(data) as store:
+        store.save([draft])
+        store.save_standings({ONE.ein: STILL})
+    browser.submit(PAGE, f"{PAGE}/approve")
+
+
+def sent(data: Path) -> list[Sent]:
+    with open_store(data) as store:
+        return store.sends()
+
+
+def test_says_why_an_approved_draft_has_to_wait(browser: Browser) -> None:
+    browser.submit(PAGE, f"{PAGE}/approve")
+    text = browser.get(PAGE).text
+    assert "Approved, but it can't go out" in text
+    assert "record which groups" in text
+
+
+def test_the_owner_sends_a_web_form_and_records_it(browser: Browser, data: Path) -> None:
+    ready(data, browser, channel="web form", address="https://chess.example/contact")
+    text = browser.get(PAGE).text
+    assert "Ready for you to send" in text
+    assert 'href="https://chess.example/contact"' in text
+    browser.submit(PAGE, f"{PAGE}/sent")
+    (record,) = sent(data)
+    assert (record.method, record.state) == ("by hand", "sent")
+    text = browser.get(PAGE).text
+    assert "You sent this on" in text
+    assert f"{PAGE}/edit" not in text
+    assert "1 sent" in browser.get("/").text
+
+
+def test_only_an_approved_message_can_be_recorded_as_sent(browser: Browser, data: Path) -> None:
+    ready(data, browser)
+    form = re.search(r'name="token" value="([^"]+)"', browser.get(PAGE).text)
+    assert form
+    browser.submit(PAGE, f"{PAGE}/reject", reason="Wrong contact")
+    assert browser.post(f"{PAGE}/sent", {"token": form[1]}).status == 409
+    assert sent(data) == []
+
+
+def test_says_what_a_failed_delivery_means(browser: Browser, data: Path) -> None:
+    with open_store(data) as store:
+        bounce_back(store, DRAFT.key, DRAFT.address)
+    text = browser.get("/replies/1").text
+    assert f"Mail to {DRAFT.address}" in text
+    assert "Nothing else goes to that address because of this" in text
+
+
+@pytest.mark.parametrize(
+    ("kind", "sender", "can_answer"),
+    [
+        (Kind.UNSORTED, "robin@x.example", True),
+        (Kind.UNSORTED, "", False),
+        (Kind.BOUNCED, "mailer-daemon@x.example", False),
+    ],
+)
+def test_offers_an_answer_only_where_someone_could_read_it(
+    browser: Browser, data: Path, kind: Kind, sender: str, can_answer: bool
+) -> None:
+    when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+    with open_store(data) as store:
+        store.save_reply("<r@x>", DRAFT.key, sender, when, "Hi", "Hi", kind)
+    assert ("Write an answer" in browser.get("/replies/1").text) is can_answer
+
+
+@pytest.mark.usefixtures("clock")
+def test_asks_about_a_message_that_was_cut_off(browser: Browser, data: Path) -> None:
+    ready(data, browser)
+    with open_store(data) as store:
+        store.start_send(DRAFT, "<1@x>")
+    assert "Did this go out?" in browser.get(PAGE).text
+    browser.submit(PAGE, f"{PAGE}/settle", went_out="no")
+    assert "Ready to go out" in browser.get(PAGE).text
+
+
+def test_a_sent_message_can_no_longer_be_edited(browser: Browser, data: Path) -> None:
+    ready(data, browser)
+    browser.submit(PAGE, f"{PAGE}/sent")
+    fields = {"address": "x@chess.example", "subject": "Other", "body": "Other"}
+    assert browser.submit(f"{PAGE}/edit", f"{PAGE}/edit", **fields).status == 409
+    with open_store(data) as store:
+        kept = store.draft(DRAFT.key)
+    assert kept
+    assert kept.message == DRAFT.message
+
+
+def test_records_a_phone_call_that_asks_us_to_stop(browser: Browser, data: Path) -> None:
+    ready(data, browser)
+    browser.submit(PAGE, f"{PAGE}/sent")
+    browser.submit(PAGE, f"{PAGE}/heard", stop="yes", note="Robin rang")
+    assert "Robin rang" in browser.get("/replies/1").text
+    assert "Asked us to stop" in browser.get("/replies").text
+    with open_store(data) as store:
+        assert store.why_never(DRAFT.key, "")
+
+
+# Replies
+
+
+def replied(data: Path, body: str = "What does it cost?", address: str = "robin@x.example") -> None:
+    when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+    with open_store(data) as store:
+        store.save_reply("<r@x>", DRAFT.key, address, when, "Re: hello", body, Kind.UNSORTED)
+
+
+def test_the_owner_answers_a_reply_from_the_reviewed_texts(browser: Browser, data: Path) -> None:
+    replied(data)
+    assert "Chess League" in browser.get("/replies").text
+    assert "What does it cost?" in browser.get("/replies/1").text
+    reply = browser.submit(
+        "/replies/1", "/replies/1", kind="has a question", text_cost="on", then="answer"
+    )
+    where = f"/drafts/answer:{DRAFT.key}:1"
+    assert reply.headers["Location"] == where
+    text = browser.get(where).text
+    assert "What they wrote" in text
+    assert "robin@x.example" in text
+    assert answers.TEXTS["cost"].text in html.unescape(text)
+    assert browser.submit(where, f"{where}/approve").status == 303
+    assert "Ready to go out" in browser.get(where).text
+    assert "Our answer" in browser.get("/replies/1").text
+
+
+def test_a_reply_that_needs_no_answer(browser: Browser, data: Path) -> None:
+    replied(data, "Thanks, will do")
+    browser.submit("/replies/1", "/replies/1", kind="will take care of it", then="done")
+    text = browser.get("/replies").text
+    assert "0 to read, 1 dealt with" in text
+    assert "Will take care of it" in text
+
+
+@pytest.mark.parametrize(
+    ("address", "fields"),
+    [
+        ("robin@x.example", {"kind": "has a question", "then": "answer"}),
+        ("", {"kind": "has a question", "then": "answer", "text_cost": "on"}),
+        ("robin@x.example", {"kind": "nonsense", "then": "done"}),
+    ],
+)
+def test_an_answer_needs_a_text_an_address_and_a_known_kind(
+    browser: Browser, data: Path, address: str, fields: dict[str, str]
+) -> None:
+    replied(data, address=address)
+    assert browser.submit("/replies/1", "/replies/1", **fields).status == 400
+
+
+def test_a_reply_cannot_become_part_of_the_page(browser: Browser, data: Path) -> None:
+    replied(data, "<script>alert(1)</script><img src=x>", '"><b>x@evil.example')
+    for path in ("/replies", "/replies/1"):
+        text = browser.get(path).text
+        assert "<script" not in text
+        assert "<img" not in text
+        assert "<b>" not in text
+
+
+def test_the_owner_says_who_an_unmatched_email_is_about(browser: Browser, data: Path) -> None:
+    ready(data, browser)
+    browser.submit(PAGE, f"{PAGE}/sent")
+    with open_store(data) as store:
+        when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+        store.save_reply("<s@x>", "", "robin@home.example", when, "Hi", "Stop", Kind.STOP)
+        store.save_reply("<n@x>", "", "news@shop.example", when, "Sale", "Buy", Kind.UNSORTED)
+    text = browser.get("/replies").text
+    assert "Nothing goes out until you" in text
+    assert "robin@home.example" in text
+    assert '<option value="parent:0042">Chess League</option>' in browser.get("/replies/1").text
+    browser.submit("/replies/1", "/replies/1/place", organization="parent:0042")
+    assert browser.submit("/replies/2", "/replies/2/place", organization="").status == 400
+    browser.submit("/replies/2", "/replies/2/place", organization="nobody")
+    with open_store(data) as store:
+        assert store.unplaced() == 0
+        assert store.why_never("parent:0042", "") == "they asked us to stop"
+    bad = browser.post("/replies/2/place", {"token": "x", "organization": "parent:9999"})
+    assert bad.status == 403
+
+
+def test_the_owner_clears_a_pile_of_ads_at_once(browser: Browser, data: Path) -> None:
+    ready(data, browser)
+    when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+    with open_store(data) as store:
+        for number in range(3):
+            store.save_reply(f"<{number}@x>", "", "ad@x.example", when, "Ad", "Buy", Kind.UNSORTED)
+        store.save_reply("<r@x>", DRAFT.key, "robin@x.example", when, "Hi", "Hi", Kind.UNSORTED)
+    assert browser.submit("/replies", "/replies/aside").status == 400, "none was ticked"
+    browser.submit("/replies", "/replies/aside", reply_1="on", reply_3="on", reply_4="on")
+    with open_store(data) as store:
+        assert [reply.id for reply in store.replies() if not reply.done] == [4, 2]
+
+
+def test_a_newsletter_need_not_count_as_a_request_to_stop(browser: Browser, data: Path) -> None:
+    when, sender = dt.datetime(2027, 1, 6, tzinfo=dt.UTC), "office@kites.example"
+    with open_store(data) as store:
+        store.save_reply("<k@x>", "", sender, when, "Kite news", "Fly!\n\nUnsubscribe", Kind.STOP)
+    browser.submit("/replies", "/replies/aside", reply_1="on")
+    with open_store(data) as store:
+        assert store.why_never("", sender) == "they asked us to stop", "to be on the safe side"
+    browser.submit("/replies/1", "/replies/1", kind="something else", then="done")
+    with open_store(data) as store:
+        assert store.why_never("", sender) == "", "so a first message can go there"
+
+
+def test_a_wrong_choice_can_be_corrected(browser: Browser, data: Path) -> None:
+    ready(data, browser)
+    browser.submit(PAGE, f"{PAGE}/sent")
+    replied(data, "We'd rather you left us alone")
+    browser.submit("/replies/1", "/replies/1/place", organization="nobody")
+    text = browser.get("/replies/1").text
+    assert "Write an answer" not in text, "there's nobody to answer"
+    browser.submit("/replies/1", "/replies/1/place", organization=DRAFT.key)
+    with open_store(data) as store:
+        assert store.has_answered(DRAFT.key)
+    browser.submit("/replies/1", "/replies/1", kind="asked us to stop", then="done")
+    page = html.unescape(browser.get("/replies/1").text)
+    assert "We've stopped writing to them because of this" in page
+    browser.submit("/replies/1", "/replies/1", kind="something else", then="done")
+    with open_store(data) as store:
+        assert store.why_never(DRAFT.key, "") == ""
+
+
+def test_an_email_can_only_be_about_someone_we_wrote_to(browser: Browser, data: Path) -> None:
+    with open_store(data) as store:
+        when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+        store.save_reply("<s@x>", "", "robin@home.example", when, "Hi", "Hello", Kind.UNSORTED)
+    reply = browser.submit("/replies/1", "/replies/1/place", organization="parent:9999")
+    assert reply.status == 400
+
+
+def test_the_page_notices_new_irs_files_while_it_is_open(data: Path) -> None:
+    ready_on = iter([NEWEST, None])
+    server = review.make_server(data, 0, lambda store: next(ready_on), lambda: TODAY)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    browser = Browser(server)
+    assert "No IRS files" not in browser.get(PAGE).text
+    with open_store(data) as store:
+        store.approve(DRAFT.key, DRAFT.fingerprint)
+    assert "No IRS files here" in browser.get(PAGE).text
+    server.shutdown()
+    server.server_close()
+
+
+def test_says_so_when_something_unexpected_goes_wrong(
+    browser: Browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object) -> None:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr("filed_in_time.store.Store.reject", broken)
+    reply = browser.submit(PAGE, f"{PAGE}/reject", reason="Wrong contact")
+    assert reply.status == 500
+    assert "This may not have been saved" in reply.text
+    assert "disk full" in reply.text

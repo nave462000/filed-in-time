@@ -52,16 +52,17 @@ def write_irs_files(
     last_filed: dict[int, Month] | None = None,
     then: Sequence[Group] = (),
     lost: Iterable[int] = (),
+    published: tuple[str, str] = ("2026-12-07", "2026-12-24"),
 ) -> Path:
     """Write today's list, the e-Postcards, last January's list and the revocations."""
-    _write_list(data_dir, sources.ACTIVE_LIST[0], "2026-12-07", now)
+    _write_list(data_dir, sources.ACTIVE_LIST[0], published[0], now)
     for region in sources.ACTIVE_LIST[1:]:
-        _write_list(data_dir, region, "2026-12-07", ())
+        _write_list(data_dir, region, published[0], ())
     _write_list(data_dir, sources.ACTIVE_LIST_JANUARY_2026, "2026-01-01", then)
     _write_zip(
         data_dir,
         sources.EPOSTCARDS,
-        "2026-12-24",
+        published[1],
         [epostcard(f"{n:09d}", end) for n, end in (last_filed or {}).items()],
     )
     _write_zip(

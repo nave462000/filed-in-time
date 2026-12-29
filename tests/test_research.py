@@ -9,7 +9,7 @@ import pytest
 from fake_claude import ANSWER, FakeClaude, final, message
 from made_up import MAY, TODAY, chapter, group, write_irs_files
 
-from filed_in_time import research
+from filed_in_time import claude, research
 from filed_in_time.deadlines import Month
 from filed_in_time.research import Target
 
@@ -121,7 +121,7 @@ def test_cost_adds_up_tokens_and_searches() -> None:
         "output_tokens": 1_000_000,
         "searches": 100,
     }
-    assert research.cost(usage) == pytest.approx(4 + 5 + 0.20 + 20 + 1)
+    assert claude.cost(usage) == pytest.approx(4 + 5 + 0.20 + 20 + 1)
 
 
 def test_lists_every_claim_with_its_source() -> None:

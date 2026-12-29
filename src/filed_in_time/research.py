@@ -11,18 +11,15 @@ import json
 import random
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from filed_in_time import irs, risk, sources
+from filed_in_time import claude, irs, risk, sources
+from filed_in_time.claude import Reply
 from filed_in_time.deadlines import Month, loss_deadline
 from filed_in_time.risk import Status
 
 if TYPE_CHECKING:
     from anthropic import Anthropic
-    from anthropic.types.beta import BetaMessage, BetaUsage
-
-MODEL = "claude-opus-5-6"
-EFFORT: Literal["medium"] = "medium"
 
 # What one call may use. Together with the budget in `run`, these keep the cost predictable.
 MAX_SEARCHES = 4
@@ -244,120 +241,38 @@ def question(target: Target, today: dt.date) -> str:
     return "\n".join(line for i, line in enumerate(lines) if line or i == 1)
 
 
-class Reply(NamedTuple):
-    """What came back from one call."""
-
-    answer: dict[str, Any] | None
-    """The answer, or None if the call didn't end with a usable one."""
-    stop_reason: str
-    cost: float
-    usage: dict[str, int]
-    request_id: str
-
-
 def ask(client: Anthropic, target: Target, today: dt.date) -> Reply:
     """Research one group."""
-    messages: list[Any] = [{"role": "user", "content": question(target, today)}]
-    container: str | None = None
-    usage: dict[str, int] = {}
-    for _ in range(MAX_RESUMES + 1):
-        with client.beta.messages.stream(
-            model=MODEL,
-            max_tokens=MAX_ANSWER_TOKENS,
-            system=INSTRUCTIONS,
-            messages=messages,
-            tools=[
-                {
-                    "type": "web_search_20260318",
-                    "name": "web_search",
-                    "max_uses": MAX_SEARCHES,
-                    "blocked_domains": list(IGNORED_SITES),
-                    "user_location": {
-                        "type": "approximate",
-                        "city": target.city.title(),
-                        "region": target.state,
-                        "country": "US",
-                    },
+    return claude.ask(
+        client,
+        INSTRUCTIONS,
+        question(target, today),
+        ANSWER_FORMAT,
+        effort="medium",
+        max_tokens=MAX_ANSWER_TOKENS,
+        max_resumes=MAX_RESUMES,
+        tools=[
+            {
+                "type": "web_search_20260318",
+                "name": "web_search",
+                "max_uses": MAX_SEARCHES,
+                "blocked_domains": list(IGNORED_SITES),
+                "user_location": {
+                    "type": "approximate",
+                    "city": target.city.title(),
+                    "region": target.state,
+                    "country": "US",
                 },
-                {
-                    "type": "web_fetch_20260318",
-                    "name": "web_fetch",
-                    "max_uses": MAX_PAGES,
-                    "max_content_tokens": MAX_TOKENS_PER_PAGE,
-                    "blocked_domains": list(IGNORED_SITES),
-                },
-            ],
-            output_config={
-                "effort": EFFORT,
-                "format": {"type": "json_schema", "schema": ANSWER_FORMAT},
             },
-            cache_control={"type": "ephemeral"},
-            # If a safety check declines the request, another Claude model answers it instead.
-            fallbacks="default",
-            betas=["server-side-fallback-2026-07-01"],
-            container=container,
-        ) as stream:
-            message = stream.get_final_message()
-            request_id = stream.request_id
-        for name, count in _count(message.usage).items():
-            usage[name] = usage.get(name, 0) + count
-        if message.stop_reason != "pause_turn":
-            break
-        messages.append({"role": "assistant", "content": message.content})
-        container = message.container.id if message.container else container
-    return Reply(
-        answer=_answer(message),
-        stop_reason=str(message.stop_reason),
-        cost=cost(usage),
-        usage=usage,
-        request_id=request_id or "",
+            {
+                "type": "web_fetch_20260318",
+                "name": "web_fetch",
+                "max_uses": MAX_PAGES,
+                "max_content_tokens": MAX_TOKENS_PER_PAGE,
+                "blocked_domains": list(IGNORED_SITES),
+            },
+        ],
     )
-
-
-def _answer(message: BetaMessage) -> dict[str, Any] | None:
-    if message.stop_reason != "end_turn":
-        return None
-    texts = [block.text for block in message.content if block.type == "text"]
-    try:
-        answer = json.loads(texts[-1])
-    except (IndexError, json.JSONDecodeError):
-        return None
-    return answer if isinstance(answer, dict) else None
-
-
-# US dollars, from https://platform.claude.com/docs/en/about-claude/pricing on December 29, 2026.
-_PER_MILLION_TOKENS = {
-    "input_tokens": 4.00,
-    "cache_creation_input_tokens": 5.00,
-    "cache_read_input_tokens": 0.20,
-    "output_tokens": 20.00,
-}
-_PER_SEARCH = 0.01
-
-
-def _count(usage: BetaUsage) -> dict[str, int]:
-    counts = {name: getattr(usage, name) or 0 for name in _PER_MILLION_TOKENS}
-    tools = usage.server_tool_use
-    counts["searches"] = tools.web_search_requests if tools else 0
-    counts["pages"] = tools.web_fetch_requests if tools else 0
-    return counts
-
-
-def cost(usage: dict[str, int]) -> float:
-    """What the tokens and searches of a call cost, in dollars."""
-    tokens = sum(
-        usage.get(name, 0) * price / 1_000_000 for name, price in _PER_MILLION_TOKENS.items()
-    )
-    return tokens + usage.get("searches", 0) * _PER_SEARCH
-
-
-def may_have_cost(error: BaseException) -> bool:
-    """Whether a call that failed may still be billed, because it broke off partway."""
-    import anthropic
-
-    if isinstance(error, anthropic.APIStatusError):
-        return error.status_code < 400  # An error in the middle of a reply that had started.
-    return isinstance(error, anthropic.APIConnectionError)
 
 
 def claims(answer: dict[str, Any]) -> list[dict[str, Any]]:

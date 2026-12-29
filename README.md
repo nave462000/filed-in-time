@@ -74,8 +74,12 @@ status in 2023, 19% have had it restored.
 | 2. Parents | Ranks parent organizations by the chapters they're likely to lose, and drafts an email to each | Done |
 | 3. Research | Looks for a current public contact for each group, with a source for every claim | Built, not yet run |
 | 4. Review | Shows the owner each draft beside its evidence, to approve, edit or reject | Done |
-| 5. Send | Sends approved messages only. Off by default | |
+| 5. Send | Sends approved messages only, reads the replies and drafts answers | Built, off by default |
 | 6. Measure | Compares filing rates between groups told in February and groups told in April | |
+
+Planned after that: [charities California bars from
+fundraising](docs/milestones/california-list.md) and [money states are holding for
+nonprofits](docs/milestones/unclaimed-money.md).
 
 ## Try it
 
@@ -106,11 +110,13 @@ IRS updates its files every month.
 
 - **A person approves every message**, for that exact text and recipient. Changing a word cancels
   the approval ([how that works](docs/review.md)).
-- **No tax advice from an AI model.** Filing instructions come from one fixed text with links to
-  irs.gov ([read it](src/filed_in_time/filing_instructions.txt)).
+- **No tax advice from an AI model.** What messages say about filing comes from fixed texts with
+  links to irs.gov: [the filing steps](src/filed_in_time/filing_instructions.txt) and
+  [answers to common questions](src/filed_in_time/reviewed_answers.toml).
 - **Messages never ask for money, logins or documents.** They say who is writing, that it isn't the
   IRS, and how to opt out.
-- **One message and at most one reminder.** Nothing more after a reply, an opt-out or a filing.
+- **One message and at most one reminder.** Nothing more after a reply, an opt-out or a filing
+  ([everything that's checked](docs/sending.md)).
 - **No list of at-risk groups is published here.** It would mostly help scammers. This repository
   holds totals only.
 - **Officers' names and home addresses stay out.** The IRS files contain them, and the code never
@@ -137,10 +143,13 @@ data file or secret has been committed. Run it before you push: this repository 
 | [`parents.py`](src/filed_in_time/parents.py) | The ranking of parent organizations |
 | [`outreach.py`](src/filed_in_time/outreach.py) | Turns research into drafts |
 | [`messages.py`](src/filed_in_time/messages.py) | The fixed wording, and the checks every message has to pass |
-| [`research.py`](src/filed_in_time/research.py) | One bounded Claude call per group, with web search, page views and a fixed answer format |
+| [`claude.py`](src/filed_in_time/claude.py) | One bounded Claude call with a fixed answer format, and its cost |
+| [`research.py`](src/filed_in_time/research.py) | Asks Claude for a group's current contact, with web search and page views |
 | [`survey.py`](src/filed_in_time/survey.py), [`pages.py`](src/filed_in_time/pages.py) | Runs the research within a budget, and checks every quote against its page |
 | [`store.py`](src/filed_in_time/store.py) | The private database, and the rules about approval |
 | [`review.py`](src/filed_in_time/review.py), [`review_pages.py`](src/filed_in_time/review_pages.py) | The page where the owner decides |
+| [`sending.py`](src/filed_in_time/sending.py), [`mail.py`](src/filed_in_time/mail.py) | When a message may go out, and the mail connection |
+| [`replies.py`](src/filed_in_time/replies.py), [`answers.py`](src/filed_in_time/answers.py) | Sorts what comes back, and puts answers together from reviewed texts |
 
 ## License
 

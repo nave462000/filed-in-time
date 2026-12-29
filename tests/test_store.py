@@ -10,10 +10,20 @@ from pathlib import Path
 import pytest
 from made_up import MAY
 from test_messages import AS_OF, write
+from test_research import TARGET
 
 from filed_in_time import messages
 from filed_in_time.messages import UNKNOWN_SENDER, Message, Sender
-from filed_in_time.store import ApprovalError, Draft, Evidence, Store, StoreError, open_store
+from filed_in_time.store import (
+    _STEPS,
+    ApprovalError,
+    Draft,
+    Evidence,
+    Kind,
+    Store,
+    StoreError,
+    open_store,
+)
 
 DRAFT = Draft(
     key="parent:0042",
@@ -37,6 +47,22 @@ def store(tmp_path: Path) -> Iterator[Store]:
     with open_store(tmp_path) as opened:
         opened.save([DRAFT])
         yield opened
+
+
+def ask_to_stop(store: Store, organization: str, person: str = "robin@home.example") -> None:
+    """As if an email that asks us to stop had come in."""
+    when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+    message_id = f"<stop.{organization}.{person}>"
+    store.save_reply(message_id, organization, person, when, "", "Stop", Kind.STOP)
+
+
+def bounce_back(store: Store, organization: str, address: str = "") -> None:
+    """As if a message had come back undelivered."""
+    when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+    message_id = f"<failed.{organization}.{address}>"
+    store.save_reply(
+        message_id, organization, "", when, "", "", Kind.BOUNCED, failed_address=address
+    )
 
 
 def current(store: Store) -> Draft:
@@ -165,3 +191,87 @@ def test_refuses_a_database_from_another_version(tmp_path: Path) -> None:
         raw.execute("CREATE TABLE drafts (id INTEGER)")
     with pytest.raises(StoreError, match="another version"), open_store(tmp_path):
         pass
+
+
+def test_an_approval_that_was_cancelled_never_comes_back(store: Store) -> None:
+    store.approve(DRAFT.key, DRAFT.fingerprint)
+    store.edit(DRAFT.key, "new@chess.example", DRAFT.message)
+    store.edit(DRAFT.key, DRAFT.address, DRAFT.message)
+    assert current(store).fingerprint == DRAFT.fingerprint
+    assert store.approved() == [], "even though it reads as it did"
+    store.approve(DRAFT.key, DRAFT.fingerprint)
+    store.save([DRAFT], replace=True)
+    assert store.approved() == [], "starting over needs a new approval, too"
+
+
+def test_nothing_waits_for_another_command_to_finish(tmp_path: Path) -> None:
+    """Research can run for an hour. Someone may ask us to stop meanwhile."""
+    with open_store(tmp_path) as research, open_store(tmp_path) as page:
+        research.save_sample([TARGET])
+        assert len(page.sample()) == 1
+        ask_to_stop(page, "parent:0042", "a@x.example")
+        assert research.why_never("parent:0042", "")
+
+
+def test_several_changes_are_made_together_or_not_at_all(store: Store) -> None:
+    broken = DRAFT._replace(evidence=(DRAFT.evidence[0]._replace(claim=None),))  # type: ignore[arg-type]
+    with pytest.raises(sqlite3.IntegrityError):
+        store.save([broken])
+    assert current(store) == DRAFT
+
+
+def test_someone_who_rang_has_no_address_and_blocks_no_one_else(store: Store) -> None:
+    ask_to_stop(store, "parent:0042", "")
+    assert store.why_never("parent:0042", "")
+    assert store.why_never("parent:0043", "") == ""
+    ask_to_stop(store, "", "a@x.example")
+    assert store.why_never("", "b@x.example") == ""
+
+
+def test_a_failed_delivery_covers_only_the_address_it_names(store: Store) -> None:
+    store.start_send(DRAFT, "<1@x>")
+    store.start_send(DRAFT._replace(key="answer:parent:0042:1", address="robin@x.example"), "<2@x>")
+    bounce_back(store, DRAFT.key, "robin@x.example")
+    assert store.why_never("", "robin@x.example") == "mail to it doesn't arrive"
+    assert store.why_never("", DRAFT.address) == ""
+
+
+def test_remembers_how_far_each_folder_was_read(store: Store) -> None:
+    for folder, numbering, number in (("a", "1", 5), ("a", "1", 3), ("b", "1", 9), ("b", "2", 4)):
+        store.has_read("us at x.example", folder, numbering, number)
+    store.has_read("us at y.example", "a", "1", 7)
+    assert store.read_to("us at x.example") == {"a": ("1", 5), "b": ("2", 4)}
+
+
+def test_two_spellings_of_a_web_address_are_one(store: Store) -> None:
+    bounce_back(store, "", "https://www.Chess.example/contact/")
+    assert store.why_never("", "http://chess.example/contact#form")
+    assert not store.why_never("", "https://chess.example/about")
+
+
+def test_upgrades_an_older_database_and_keeps_what_is_in_it(tmp_path: Path) -> None:
+    old = sqlite3.connect(tmp_path / "filed-in-time.sqlite3")
+    old.executescript(f"{_STEPS[0]} PRAGMA user_version = 1;")
+    message = DRAFT.message
+    old.execute(
+        "INSERT INTO drafts (key, organization, recipient, channel, address, subject, body, "
+        "as_of, due) VALUES (?, 'Chess League', 'Desk', 'email', ?, ?, ?, '2026-12-07', ?)",
+        (DRAFT.key, DRAFT.address, message.subject, message.body, MAY.isoformat()),
+    )
+    old.execute(
+        "INSERT INTO decisions (draft_key, verdict, fingerprint, reason, decided_at) "
+        "VALUES (?, 'approved', ?, '', '2026-12-29T00:00:00+00:00')",
+        (DRAFT.key, DRAFT.fingerprint),
+    )
+    old.execute("INSERT INTO sample (ein, position, target) VALUES ('000000001', 0, '{}')")
+    old.execute(
+        "INSERT INTO calls (ein, called_at, model, stop_reason, usage, cost_usd, request_id) "
+        "VALUES ('000000001', '2026-12-29T00:00:00+00:00', 'm', 'end_turn', '{}', 0.25, '')"
+    )
+    old.commit()
+    old.close()
+    for _ in range(2):  # Opening it a second time changes nothing.
+        with open_store(tmp_path) as store:
+            assert [draft.message for draft in store.approved()] == [message]
+            assert store.costs() == [0.25]
+            assert store.spent() == 0.25

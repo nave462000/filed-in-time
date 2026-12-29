@@ -2,17 +2,88 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import shutil
+import socket
+import subprocess
+import time
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any, NamedTuple
 
 import pytest
+from mail_servers import ImapServer, SmtpServer
 
 from filed_in_time import sources
 
+SENT_AT = "2027-01-05T17:00:00+00:00"
 FIXTURES = Path(__file__).parent / "fixtures"
 CANARY = "CANARY"
 """Marks every made-up officer name and street address. It must never leave the IRS files."""
+
+
+@pytest.fixture(autouse=True)
+def california(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Run as if on a computer in California, where the UTC date changes in the afternoon."""
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.fixture(scope="session")
+def certificate(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """A certificate for "localhost", made for this run."""
+    folder = tmp_path_factory.mktemp("certificate")
+    paths = folder / "certificate.pem", folder / "key.pem"
+    command = [
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+        "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+        "-out", str(paths[0]), "-keyout", str(paths[1]),
+    ]  # fmt: skip
+    try:
+        subprocess.run(command, check=True, capture_output=True)  # noqa: S603
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("this needs openssl to make a certificate")
+    return paths
+
+
+class MailServers(NamedTuple):
+    smtp: SmtpServer
+    imap: ImapServer
+
+
+@pytest.fixture
+def servers(
+    certificate: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> Iterator[MailServers]:
+    """Mail servers at "localhost", on the usual ports as far as the program can tell."""
+    running = MailServers(SmtpServer(*certificate), ImapServer(*certificate))
+    ports = {465: running.smtp.port, 993: running.imap.port}
+    connect = socket.create_connection
+
+    def redirected(address: tuple[str, int], *args: Any, **options: Any) -> socket.socket:
+        host, port = address
+        return connect((host, ports.get(port, port)), *args, **options)
+
+    monkeypatch.setattr(socket, "create_connection", redirected)
+    monkeypatch.setenv("SSL_CERT_FILE", str(certificate[0]))
+    yield running
+    running.smtp.close()
+    running.imap.close()
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> dt.date:
+    """Stop the clock on January 5, 2027, so no test depends on the day it runs."""
+    today = dt.datetime.fromisoformat(SENT_AT).date()
+    an_hour_later = dt.datetime.fromisoformat(SENT_AT) + dt.timedelta(hours=1)
+    monkeypatch.setattr("filed_in_time.store._now", lambda: SENT_AT)
+    monkeypatch.setattr("filed_in_time.sending._now", lambda: an_hour_later)
+    monkeypatch.setattr("filed_in_time.cli._today", lambda: today)
+    return today
 
 
 @pytest.fixture

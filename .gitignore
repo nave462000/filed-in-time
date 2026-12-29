@@ -1,6 +1,9 @@
 # Everything downloaded or derived lives here: IRS files, snapshots, contacts, drafts and
 # approvals. The IRS files hold officers' names and home addresses. Never commit any of it.
-/data/
+data/
+sender.toml
+mail.toml
+parents.toml
 *.sqlite3
 *.sqlite3-*
 
