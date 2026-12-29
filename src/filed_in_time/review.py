@@ -259,10 +259,13 @@ class _Handler(BaseHTTPRequestHandler):
     def _place_reply(self, store: Store, reply: SavedReply, form: dict[str, str]) -> _Redirect:
         """Say who an email is about, if the program couldn't tell."""
         organization = form["organization"]
-        if organization and not any(s.organization == organization for s in store.sends()):
-            raise _RefusedError(HTTPStatus.BAD_REQUEST, "We haven't written to them.")
+        if organization == review_pages.NOBODY:
+            replies.place(store, reply, "")
+            return _Redirect("/replies?done=saved")
+        if not any(send.organization == organization for send in store.sends()):
+            raise _RefusedError(HTTPStatus.BAD_REQUEST, "Choose an organization we've written to.")
         replies.place(store, reply, organization)
-        return _Redirect(f"/replies/{reply.id}?done=saved" if organization else "/replies")
+        return _Redirect(f"/replies/{reply.id}?done=saved")
 
     def _settle_reply(self, store: Store, reply: SavedReply, form: dict[str, str]) -> _Redirect:
         if form["kind"] not in list(Kind):

@@ -203,6 +203,14 @@ def test_several_changes_are_made_together_or_not_at_all(store: Store) -> None:
     assert current(store) == DRAFT
 
 
+def test_someone_who_rang_has_no_address_and_blocks_no_one_else(store: Store) -> None:
+    store.never_contact("parent:0042", "", "they asked us to stop")
+    assert store.why_never("parent:0042", "")
+    assert store.why_never("parent:0043", "") == ""
+    store.never_contact("", "a@x.example", "mail to it came back")
+    assert store.why_never("", "b@x.example") == ""
+
+
 def test_two_spellings_of_a_web_address_are_one(store: Store) -> None:
     store.never_contact("", "https://www.Chess.example/contact/", "they asked us to stop")
     assert store.why_never("", "http://chess.example/contact#form")

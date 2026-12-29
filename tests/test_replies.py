@@ -176,6 +176,8 @@ def test_our_own_copies_are_not_replies(store: Store) -> None:
         "Please take us off your list.",
         "Hello, please don\N{RIGHT SINGLE QUOTATION MARK}t contact us again. Thanks, Robin",
         "Quit emailing this address",
+        "Hello, how can I unsubscribe from this? Robin",
+        "We'd like to opt out of this, please.",
         f"stop\n\nOn Tue, Jan 5, 2027 at 9 AM Pat <hello@project.example>\nwrote:\n{QUOTED}",
         f"{QUOTED}\n\nstop",
         f"Stop\n\nFrom: Pat Example\nSent: Tuesday, January 5, 2027\nTo: Robin\n\n{OURS}",
@@ -293,13 +295,19 @@ def test_a_stop_from_a_shared_address_covers_both_at_once(store: Store) -> None:
         assert store.why_never(key, DRAFT.address) == "they asked us to stop"
     replies.place(store, only(store), DRAFT.key)
     assert store.why_never(DRAFT.key, "") == "they asked us to stop"
-    assert store.unplaced() == 0
+    assert only(store).done, "nothing is left to do about it"
 
 
-def test_knows_someone_who_has_written_before(store: Store) -> None:
-    collect(store, email("What does it cost?", From="robin@home.example"))
+@pytest.mark.parametrize("together", [True, False])
+def test_knows_someone_who_has_written_before(store: Store, together: bool) -> None:
     new = {"In_Reply_To": "", "Subject": "Hello", "Message_ID": "<2@x.example>"}
-    assert collect(store, email("Please stop", From="robin@home.example", **new)) == {Kind.STOP: 1}
+    first = email("What does it cost?", From="robin@home.example")
+    second = email("Please stop", From="robin@home.example", **new)
+    if together:
+        assert collect(store, first, second) == {Kind.UNSORTED: 1, Kind.STOP: 1}
+    else:
+        collect(store, first)
+        assert collect(store, second) == {Kind.STOP: 1}
     assert store.why_never(DRAFT.key, "") == "they asked us to stop"
 
 
@@ -493,6 +501,12 @@ def test_the_call_can_only_sort_and_sees_no_more_than_it_needs(store: Store) -> 
     assert "robin@chess.example" not in question
     assert "Postal" not in question
     assert SENDER.postal_address not in question, "our own message isn't sent back"
+
+
+def test_claude_sees_only_what_is_known_to_be_about_us(store: Store) -> None:
+    new = {"In_Reply_To": "", "Subject": "Hello", "From": "someone@elsewhere.example"}
+    collect(store, email("What does it cost?", **new))
+    assert not sort(store).requests
 
 
 def test_sorts_each_reply_once(store: Store) -> None:
