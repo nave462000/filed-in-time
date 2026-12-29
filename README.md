@@ -1,1 +1,137 @@
-# filed-in-time
+# Filed in Time
+
+[![CI](https://github.com/nave462000/filed-in-time/actions/workflows/ci.yml/badge.svg)](https://github.com/nave462000/filed-in-time/actions/workflows/ci.yml)
+
+More than 30,000 small US nonprofits lose their tax-exempt status every year for not filing a
+short, free online form. Some have closed and won't miss it. Others are garden clubs, youth teams
+and alumni chapters that are still going, where the volunteer who used to file has moved on and
+nobody told the next one.
+
+This project uses public IRS data to find the groups about to lose their status, and works out how
+to reach someone who can still fix it.
+
+> **Nothing has been sent to anyone.** No message will go out until the project's owner has
+> approved its exact text and recipient.
+
+## The problem
+
+- A nonprofit that misses its yearly IRS filing three times in a row
+  [loses its tax-exempt status automatically](https://www.irs.gov/charities-non-profits/automatic-revocation-of-exemption)
+  on the third due date. There's no appeal. Getting it back means applying again, for a fee of
+  [$275 or $600](https://www.irs.gov/charities-non-profits/form-1023-and-1023-ez-amount-of-user-fee).
+- Most groups that normally take in $50,000 or less a year can file
+  [Form 990-N](https://www.irs.gov/charities-non-profits/annual-electronic-filing-requirement-for-small-exempt-organizations-form-990-n-e-postcard),
+  the "e-Postcard". It's free, and there's no penalty for filing it late.
+- One filing before that third deadline is enough to stop the loss.
+- The IRS mails a reminder to the address on file. In a group run by volunteers, that can be the
+  home of someone who left years ago.
+
+For most of the groups at risk today, the deadline is **May 17, 2027**.
+
+## What the data shows
+
+From IRS files published December 7 to 24, 2026
+([all totals](results/2026-12-29.md), [how they're worked out](docs/data.md)):
+
+| Groups on course to lose their status | |
+|---|---:|
+| In the next 12 months | 34,328 |
+| On May 17, 2027 | 24,537 |
+| On May 17, 2027, in California | 2,852 |
+
+**The rule holds up.** Run on the IRS's list from January 2026, it picks out 22,337 groups heading
+for the May 15, 2026 deadline. By December:
+
+| What happened to them | Groups | Share |
+|---|---:|---:|
+| Lost their status that day | 14,709 | 66% |
+| Filed on their own | 4,368 | 20% |
+| Left the IRS's list | 2,543 | 11% |
+| No change | 717 | 3% |
+
+So about one in five sorts it out without help. That's the number a message has to beat. It won't
+ever reach 100%, because many of these groups have closed. The files can't say which, so looking
+for a sign of life is part of the research step.
+
+**Parent organizations are the place to start.** Chapters of a larger organization filed on their
+own 32% of the time, against 18% for independent groups. One email to a head office can reach many
+chapters at once.
+
+**It has a blind spot.** The rule caught 55% of the small groups that lost their status that day.
+Nearly all the rest had never filed anything, so they don't appear in the file it reads. Another
+15,698 groups are in that position now, and this project doesn't cover them yet.
+
+**Losing status is usually for good.** Of the groups that had filed e-Postcards and lost their
+status in 2023, 19% have had it restored.
+
+## Where the project stands
+
+| Step | What it does | |
+|---|---|---|
+| 1. Find | Downloads the IRS files, applies the rule and checks it against last year | Done |
+| 2. Parents | Ranks parent organizations by the chapters they're likely to lose | Next |
+| 3. Research | Looks for a current public contact for each group, with a source for every claim | |
+| 4. Review | Shows the owner each draft beside its evidence, to approve, edit or reject | |
+| 5. Send | Sends approved messages only. Off by default | |
+| 6. Measure | Compares filing rates between groups told in February and groups told in April | |
+
+## Try it
+
+You need Python 3.11 or later and about 1 GB of disk. There's nothing else to install.
+
+```bash
+git clone https://github.com/nave462000/filed-in-time && cd filed-in-time
+```
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate && pip install .
+```
+
+```bash
+filed-in-time fetch
+```
+
+```bash
+filed-in-time report
+```
+
+The report takes under a minute. Your totals will differ a little from the ones above, because the
+IRS updates its files every month.
+
+## Rules this project keeps
+
+- **A person approves every message**, for that exact text and recipient. Changing a word cancels
+  the approval.
+- **No tax advice from an AI model.** Filing instructions come from one fixed text with links to
+  irs.gov.
+- **Messages never ask for money, logins or documents.** They say who is writing, that it isn't the
+  IRS, and how to opt out.
+- **One message and at most one reminder.** Nothing more after a reply, an opt-out or a filing.
+- **No list of at-risk groups is published here.** It would mostly help scammers. This repository
+  holds totals only.
+- **Officers' names and home addresses stay out.** The IRS files contain them, and the code never
+  loads those columns.
+
+## Working on it
+
+```bash
+uv sync && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
+```
+
+The tests run on [made-up files](tests/fixtures) in the IRS's exact layout, so they need no
+download. [One of them](tests/test_public_repository.py) checks that no real EIN, contact detail,
+data file or secret has been committed. Run it before you push: this repository is public.
+
+| Path | What's there |
+|---|---|
+| [`deadlines.py`](src/filed_in_time/deadlines.py) | When a group's third missed filing costs it its status |
+| [`risk.py`](src/filed_in_time/risk.py) | Who counts as at risk |
+| [`backtest.py`](src/filed_in_time/backtest.py) | What became of last year's groups |
+| [`irs.py`](src/filed_in_time/irs.py) | Readers for the IRS files |
+| [`sources.py`](src/filed_in_time/sources.py), [`snapshot.py`](src/filed_in_time/snapshot.py) | Dated downloads, and the monthly copy needed to measure results |
+| [`report.py`](src/filed_in_time/report.py) | Totals |
+
+## License
+
+[MIT](LICENSE). This project is independent. It isn't part of the IRS, endorsed by it or
+connected to it.
