@@ -71,7 +71,7 @@ def data(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def browser(data: Path) -> Iterator[Browser]:
-    server = review.make_server(data, port=0, newest=NEWEST, today=lambda: TODAY)
+    server = review.make_server(data, 0, newest=lambda store: NEWEST, today=lambda: TODAY)
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     yield Browser(server)
     server.shutdown()
@@ -289,6 +289,7 @@ def test_recording_a_send_follows_the_same_rules_as_sending(browser: Browser, da
     assert sent(data) == []
 
 
+@pytest.mark.usefixtures("clock")
 def test_asks_about_a_message_that_was_cut_off(browser: Browser, data: Path) -> None:
     ready(data, browser)
     with open_store(data) as store:
@@ -376,3 +377,57 @@ def test_a_reply_cannot_become_part_of_the_page(browser: Browser, data: Path) ->
         assert "<script" not in text
         assert "<img" not in text
         assert "<b>" not in text
+
+
+def test_the_owner_says_who_an_unmatched_email_is_about(browser: Browser, data: Path) -> None:
+    ready(data, browser)
+    browser.submit(PAGE, f"{PAGE}/sent")
+    with open_store(data) as store:
+        when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+        store.save_reply("<s@x>", "", "robin@home.example", when, "Hi", "Stop", Kind.STOP)
+        store.save_reply("<n@x>", "", "news@shop.example", when, "Sale", "Buy", Kind.UNSORTED)
+    text = browser.get("/replies").text
+    assert "Nothing goes out until you" in text
+    assert text.count("Not matched") >= 2
+    assert '<option value="parent:0042">Chess League</option>' in browser.get("/replies/1").text
+    browser.submit("/replies/1", "/replies/1/place", organization="parent:0042")
+    browser.submit("/replies/2", "/replies/2/place", organization="")
+    with open_store(data) as store:
+        assert store.unplaced() == 0
+        assert store.why_never("parent:0042", "") == "they asked us to stop"
+    bad = browser.post("/replies/2/place", {"token": "x", "organization": "parent:9999"})
+    assert bad.status == 403
+
+
+def test_an_email_can_only_be_about_someone_we_wrote_to(browser: Browser, data: Path) -> None:
+    with open_store(data) as store:
+        when = dt.datetime(2027, 1, 6, tzinfo=dt.UTC)
+        store.save_reply("<s@x>", "", "robin@home.example", when, "Hi", "Hello", Kind.UNSORTED)
+    reply = browser.submit("/replies/1", "/replies/1/place", organization="parent:9999")
+    assert reply.status == 400
+
+
+def test_the_page_notices_new_irs_files_while_it_is_open(data: Path) -> None:
+    ready_on = iter([NEWEST, None])
+    server = review.make_server(data, 0, lambda store: next(ready_on), lambda: TODAY)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    browser = Browser(server)
+    assert "No IRS files" not in browser.get(PAGE).text
+    with open_store(data) as store:
+        store.approve(DRAFT.key, DRAFT.fingerprint)
+    assert "No IRS files here" in browser.get(PAGE).text
+    server.shutdown()
+    server.server_close()
+
+
+def test_says_so_when_something_unexpected_goes_wrong(
+    browser: Browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object) -> None:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr("filed_in_time.store.Store.reject", broken)
+    reply = browser.submit(PAGE, f"{PAGE}/reject", reason="Wrong contact")
+    assert reply.status == 500
+    assert "This may not have been saved" in reply.text
+    assert "disk full" in reply.text

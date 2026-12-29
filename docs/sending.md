@@ -5,17 +5,19 @@ owner turns it on, and even then it only sends messages they've approved one by 
 
 ## What has to be true before a message goes out
 
-Approval is only the first condition. Every one of these is checked again in the moment before each
-message leaves ([the code](../src/filed_in_time/sending.py),
-[the tests](../tests/test_sending.py)):
+Approval is only the first condition. `send --now` starts by reading the mailbox, and stops if it
+can't. Then every one of these is checked again in the moment before each message leaves
+([the code](../src/filed_in_time/sending.py), [the tests](../tests/test_sending.py)):
 
 | | |
 |---|---|
 | It's approved | For this exact text and address, and it still passes [every check](review.md#what-approval-means) |
+| It's signed | With the owner's own name and postal address |
 | It hasn't gone out | One message to an organization, and at most one reminder, three weeks later or more |
-| They haven't answered | Any reply ends our outreach, by email or otherwise. An out-of-office note doesn't count |
-| They haven't asked us to stop | That covers the organization and the address, for good |
-| The address works | One that bounces, or that the mail server refuses for good, is never tried again |
+| They haven't answered | Any reply ends our outreach, by email or otherwise. One that looks automatic counts too, until the owner has read it |
+| They haven't asked us to stop | That covers the organization, whoever asked and every address we've used for it, for good |
+| Every email is accounted for | One that can't be matched to an organization holds everything back until the owner has looked at it |
+| The address works | One that bounces, or that the mail server says doesn't exist, is never tried again |
 | It's still true | Every group in the message has to stand the same way in the newest IRS files, and neither those nor the message can be more than 45 days old |
 | It isn't too late | The first deadline it mentions is still ahead |
 | The test allows it | Single groups hear from us only when [the test plan](test-plan.md) says so |
@@ -25,16 +27,21 @@ An answer to someone who wrote to us is a different thing. It needs approval lik
 only go to the address that wrote.
 
 **If the connection breaks mid-send**, nobody can know whether that message went out. So it's marked
-before it leaves, and never sent again on its own. The review page asks the owner to look in the
-Sent folder. The database itself refuses to record a second send of the same draft.
+before it leaves, and never sent again on its own. If a copy turns up in the Sent folder, that
+settles it. If not, the review page asks the owner. The database itself refuses to record a second
+send of the same draft.
+
+**If the mail server turns something down**, only a clear "no such address" counts against the
+person. Anything else, such as a limit or a wrong setting, is probably our problem, so the run stops
+there.
 
 ## Setting it up
 
 It uses ordinary SMTP and IMAP, so most providers work. What you need:
 
-1. **A mailbox used only for this.** Everyone you write to will see its address. The program looks
-   for replies in it, and opens only mail that answers one of your messages or comes from an address
-   you wrote to.
+1. **A mailbox used only for this.** Everyone you write to will see its address, and the program
+   reads everything that arrives in it, in every folder. People ask to stop from other addresses and
+   in new threads, so no search could be trusted to find them all.
 2. **A name and postal address you're happy to put on every message.** A
    [registered PO box counts](https://www.law.cornell.edu/cfr/text/16/316.2). The review page asks
    for these.
@@ -99,13 +106,15 @@ filed-in-time parents --remind
 filed-in-time replies
 ```
 
-This reads the mailbox without changing it, and fixed rules handle what's clear. A message that says
-"stop", in any of the usual ways, takes effect at once. So does a failed delivery. No model and no
-person is needed for either, and when in doubt the rule stops writing.
+This reads the mailbox without changing it, spam and archive included, and fixed rules handle what's
+clear. A message that says "stop", in any of the usual ways, takes effect at once, wherever in the
+email it's typed. So does the Unsubscribe button of a mail program, and a failed delivery. No model
+and no person is needed for any of these, and when in doubt the rule stops writing.
 
 Everything else waits on the review page under Replies. There you say what it is, pick texts for an
-answer, and approve the result like any other draft. If someone calls, or answers a web form from
-another address, record that on the page of the message they got.
+answer, and approve the result like any other draft. If the program can't tell who an email is
+about, or can't read it at all, it asks you, and nothing goes out until you've said. If someone
+calls, or answers a web form, record that on the page of the message they got.
 
 Claude can do the first pass:
 

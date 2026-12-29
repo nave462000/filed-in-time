@@ -11,6 +11,7 @@ from filed_in_time import answers, messages, survey
 from filed_in_time.messages import Sender
 from filed_in_time.pages import PageCheck
 from filed_in_time.replies import new_text
+from filed_in_time.sending import is_in_progress
 from filed_in_time.store import Decision, Draft, Evidence, Finding, Kind, SavedReply, Sent
 
 REJECT_REASONS = ("Wrong group", "Wrong contact", "Closed or not active", "Something else")
@@ -146,7 +147,7 @@ def _status(draft: Draft, decision: Decision | None, sent: Sent | None) -> Html:
     if sent:
         if sent.state == "started":
             return _pill("Did it go out?", "warn")
-        return _pill(f"Sent {_date(sent.started_at)}", "good")
+        return _pill(f"Sent {_date(sent.day)}", "good")
     if decision:
         kind = "good" if decision.verdict == "approved" else "bad"
         return _pill(decision.verdict.capitalize(), kind)
@@ -285,13 +286,20 @@ your own mail program, record it here afterwards.</p>{record}</div>""",
 
 def _after_sending(draft: Draft, sent: Sent, token: str) -> Html:
     path = draft_path(draft)
-    day = _date(sent.started_at)
+    day = _date(sent.day)
+    if is_in_progress(sent):
+        return Html(
+            """<div class="card"><h2>On its way, or cut off a moment ago</h2>
+<p>Look again in ten minutes. If nobody knows by then whether it went out, this page will ask
+you.</p></div>"""
+        )
     if sent.state == "started":
         return fill(
             """<form class="card warn" method="post" action="{path}/settle">{token}
 <h2>Did this go out?</h2>
-<p>The connection broke while it was being sent on {day}. Look in your Sent folder. It won't be
-sent again unless you say it isn't there.</p>
+<p>Something went wrong while it was being sent on {day}. Look for it in your Sent folder, but some
+providers don't keep a copy there. If you can't tell, say yes. A message that's missed does less
+harm than one that comes twice.</p>
 <div class="actions"><button name="went_out" value="yes">Yes, it went out</button>
 <button name="went_out" value="no">No, it didn't</button></div></form>""",
             path=path,
@@ -399,13 +407,15 @@ def _link(url: str) -> Html:
 def reply_list(replies: Sequence[SavedReply], names: Mapping[str, str]) -> Html:
     if not replies:
         return Html("<h1>Replies</h1><p>None yet. docs/sending.md explains how to fetch them.</p>")
-    waiting = [reply for reply in replies if not reply.done]
+    unmatched = [reply for reply in replies if not reply.done and not reply.organization]
+    waiting = [reply for reply in replies if not reply.done and reply.organization]
     return fill(
         "<h1>Replies</h1><p>{waiting} to read, {done} dealt with. Newest first.</p>{tables}",
-        waiting=len(waiting),
-        done=len(replies) - len(waiting),
+        waiting=len(waiting) + len(unmatched),
+        done=len(replies) - len(waiting) - len(unmatched),
         tables=join(
             [
+                _reply_table("Not matched. Nothing goes out until you've looked", unmatched, names),
                 _reply_table("To read", waiting, names),
                 _reply_table("Dealt with", [reply for reply in replies if reply.done], names),
             ]
@@ -421,7 +431,7 @@ def _reply_table(title: str, replies: Sequence[SavedReply], names: Mapping[str, 
             """<tr><td><a href="/replies/{number}">{organization}</a></td><td>{kind}</td>
 <td>{summary}</td><td class="date">{received}</td></tr>""",
             number=reply.id,
-            organization=names.get(reply.organization, reply.organization),
+            organization=names.get(reply.organization, reply.organization) or "Not matched",
             kind=_kind(reply.kind),
             summary=reply.summary or reply.subject,
             received=_date(reply.received_at),
@@ -451,7 +461,7 @@ def _kind(kind: Kind) -> Html:
     return _pill(kind.capitalize(), colors.get(kind, "plain"))
 
 
-def reply_card(reply: SavedReply, ours: str) -> Html:
+def reply_card(reply: SavedReply, ours: Sequence[str]) -> Html:
     """What someone wrote, without the copy of our own message, which is folded away below."""
     said = new_text(reply.body, ours)
     return fill(
@@ -463,26 +473,56 @@ def reply_card(reply: SavedReply, ours: str) -> Html:
         address=reply.from_address or "Not by email",
         received=_date(reply.received_at),
         summary=fill("<p>In short: {text}</p>", text=reply.summary) if reply.summary else Html(""),
-        said=said or "(nothing besides our own message)",
+        said=said or "(Nothing besides our own message. Check the whole email to be sure.)",
         body=reply.body,
     )
 
 
-def reply_detail(reply: SavedReply, first: Draft | None, answer: Draft | None, token: str) -> Html:
+def reply_detail(
+    reply: SavedReply,
+    ours: Sequence[str],
+    first: Draft | None,
+    answer: Draft | None,
+    names: Mapping[str, str],
+    token: str,
+) -> Html:
+    """`ours` is what we wrote to them. `names` are all the organizations it could be about."""
     links = [(first, "Our message to them"), (answer, "Our answer")]
+    is_open = not reply.organization and not reply.done
     return fill(
         """<p><a href="/replies">All replies</a></p>
 <h1>{organization}</h1>
 <div class="columns"><section aria-label="Reply">{card}</section>
 <section aria-label="What to do">{form}{links}</section></div>""",
-        organization=first.organization if first else reply.organization,
-        card=reply_card(reply, first.message.body if first else ""),
-        form=_settle_form(reply, token),
+        organization=first.organization if first else reply.subject or "An email",
+        card=reply_card(reply, ours),
+        form=_place_form(reply, names, token)
+        if is_open
+        else (_settle_form(reply, token) if reply.organization else Html("")),
         links=join(
             fill('<p><a href="{path}">{label}</a></p>', path=draft_path(draft), label=label)
             for draft, label in links
             if draft
         ),
+    )
+
+
+def _place_form(reply: SavedReply, names: Mapping[str, str], token: str) -> Html:
+    options = join(
+        fill('<option value="{key}">{name}</option>', key=key, name=name)
+        for key, name in sorted(names.items(), key=lambda pair: pair[1])
+    )
+    return fill(
+        """<form class="card warn" method="post" action="/replies/{number}/place">{token}
+<h2>Who is this about?</h2>
+<p>The program can't tell. It could be a request to stop, so nothing else goes out until you've
+said.</p>
+<label>Organization <select name="organization">
+<option value="">Nobody we wrote to</option>{options}</select></label>
+<button class="go">Save</button></form>""",
+        number=reply.id,
+        token=_token(token),
+        options=options,
     )
 
 

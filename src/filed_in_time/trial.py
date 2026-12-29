@@ -15,7 +15,7 @@ from collections import defaultdict
 from typing import NamedTuple
 
 from filed_in_time import survey
-from filed_in_time.messages import long_date
+from filed_in_time.messages import long_date, same_address
 from filed_in_time.risk import Status
 from filed_in_time.store import Draft, Drawn, Finding, Half, Result, Store
 
@@ -43,6 +43,7 @@ class PlanError(Exception):
 def eligible(store: Store) -> list[Finding]:
     """Groups whose contact a person has checked, that still need to file, and that can wait."""
     standings = store.standings()
+    written_to = {same_address(send.address) for send in store.sends()}
     return [
         finding
         for finding in store.findings()
@@ -53,9 +54,11 @@ def eligible(store: Store) -> list[Finding]:
         and not finding.target.is_chapter
         and finding.target.due == DUE
         and (standing := standings.get(finding.target.ein))
+        # A parent organization hears from us about its chapters.
+        and not standing.is_parent
         and standing.status == Status.AT_RISK
         and standing.last_filed == finding.target.last_filed
-        and not store.sent(f"group:{finding.target.ein}")
+        and same_address(finding.answer["contact"]["value"]) not in written_to
         and not store.why_never(f"group:{finding.target.ein}", finding.answer["contact"]["value"])
     ]
 
@@ -63,17 +66,20 @@ def eligible(store: Store) -> list[Finding]:
 def draw(store: Store) -> list[Drawn]:
     """Split the eligible groups in two at random. This can happen only once.
 
-    Groups that share an address go together, so nobody hears about one and has to wait for the
-    other. With too few groups for a fair comparison, everyone goes in the February half.
+    Groups that share an address go together, because the same person would hear about both. With
+    too few groups for a fair comparison, everyone goes in the February half.
     """
     if store.drawn():
         raise PlanError("the groups have already been split, and that can't be done again")
-    groups = {finding.target.ein: finding for finding in eligible(store)}
+    groups = {
+        finding.target.ein: (finding.target, same_address(finding.answer["contact"]["value"]))
+        for finding in eligible(store)
+    }
     if not groups:
         raise PlanError("no group is ready. Check some contacts on the Research tab first")
     sharing = defaultdict(list)
-    for ein, finding in sorted(groups.items()):
-        sharing[finding.answer["contact"]["value"].lower()].append(ein)
+    for ein, (_, address) in sorted(groups.items()):
+        sharing[address].append(ein)
     clusters = sorted(sharing.values())
     random.Random(SEED).shuffle(clusters)  # noqa: S311
     is_test = len(groups) >= FEWEST
@@ -81,7 +87,8 @@ def draw(store: Store) -> list[Drawn]:
         Drawn(
             ein,
             Half.APRIL if is_test and place % 2 else Half.FEBRUARY,
-            groups[ein].target.last_filed,
+            groups[ein][0].last_filed,
+            groups[ein][1],
         )
         for place, cluster in enumerate(clusters)
         for ein in cluster
@@ -103,12 +110,16 @@ def is_comparison(drawn: list[Drawn]) -> bool:
 
 def reasons_to_wait(draft: Draft, store: Store, today: dt.date) -> list[str]:
     """What the plan says about when a single group may hear from us."""
-    drawn = {f"group:{group.ein}": group.half for group in store.drawn()}
+    drawn = store.drawn()
     if not drawn:
         return ["Single groups wait until they've been split for the test: docs/test-plan.md"]
     if today < FEBRUARY:
         return [f"Single groups start to hear from us on {long_date(FEBRUARY)}."]
-    if drawn.get(draft.organization_key) is Half.APRIL:
+    # By address too, so nobody in the April half hears early about another group of theirs.
+    april = [group for group in drawn if group.half is Half.APRIL]
+    if draft.organization_key in {f"group:{group.ein}" for group in april} or same_address(
+        draft.address
+    ) in {group.address for group in april}:
         if today < APRIL:
             return [f"It's in the half that hears from us on {long_date(APRIL)}."]
         if not store.results():

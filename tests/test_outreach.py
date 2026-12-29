@@ -14,7 +14,7 @@ from filed_in_time.deadlines import Month
 from filed_in_time.messages import Message, Sender
 from filed_in_time.pages import PageCheck
 from filed_in_time.risk import Status
-from filed_in_time.store import Draft, Evidence, Finding, Standing, Subject, open_store
+from filed_in_time.store import Draft, Evidence, Finding, Sent, Standing, Subject, open_store
 
 NOTES = """
 [[parent]]
@@ -137,6 +137,23 @@ def test_reminds_only_a_parent_that_has_not_answered(data: Path) -> None:
     assert "We wrote to you about this on January 5, 2027." in reminder.message.body
 
 
+@pytest.mark.usefixtures("clock")
+def test_a_reminder_goes_to_the_address_the_owner_corrected(data: Path) -> None:
+    run(data, "parents", "--draft", "--today", "2027-01-05")
+    with open_store(data) as store:
+        store.edit("parent:0042", "tax@chess.example", store.drafts()[0].message)
+        store.start_send(store.drafts()[0], "<1@x>")
+        store.finish_send("<1@x>", "sent")
+    run(data, "parents", "--remind", "--today", "2027-02-01")
+    with open_store(data) as store:
+        assert [draft.address for draft in store.drafts()] == ["tax@chess.example"] * 2
+
+
+def test_a_parent_gets_no_second_message_as_a_single_group() -> None:
+    parent = {TARGET.ein: STILL[TARGET.ein]._replace(is_parent=True)}
+    assert outreach.draft_groups([FOUND], PAT, parent) == []
+
+
 def test_parents_prints_names_only_when_asked_to(
     data: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -192,6 +209,19 @@ JANUARY = dt.date(2027, 1, 11)
 STILL = {TARGET.ein: Standing(Status.AT_RISK, TARGET.last_filed, JANUARY)}
 
 
+SENT = Sent(
+    draft_key="group:000000001",
+    organization="group:000000001",
+    address="corrected@garden.example",
+    message_id="<1@x>",
+    method="email",
+    state="sent",
+    note="",
+    started_at=dt.datetime(2027, 2, 3, 20, tzinfo=dt.UTC),
+    day=dt.date(2027, 2, 3),
+)
+
+
 def draft_group(finding: Finding) -> Draft:
     (draft,) = outreach.draft_groups([finding], PAT, STILL)
     return draft
@@ -243,9 +273,10 @@ def test_no_message_to_a_group_that_has_filed_since(standings: dict[str, Standin
 
 def test_a_reminder_says_when_we_first_wrote_and_goes_only_to_those_due_one() -> None:
     assert outreach.draft_groups([FOUND], PAT, STILL, {}) == []
-    first_sent = {"group:000000001": dt.date(2027, 2, 3)}
+    first_sent = {"group:000000001": SENT}
     (draft,) = outreach.draft_groups([FOUND], PAT, STILL, first_sent)
     assert draft.key == "group:000000001:reminder"
+    assert draft.address == "corrected@garden.example", "where the first message really went"
     assert draft.message.subject.startswith("Reminder: Example Garden Club could lose")
     assert "We wrote to you about this on February 3, 2027. This is the only reminder" in (
         draft.message.body

@@ -120,8 +120,43 @@ def test_refuses_an_email_that_has_lost_a_safeguard(old: str, new: str, reason: 
     assert any(reason in problem for problem in messages.problems(unsafe, AS_OF))
 
 
+@pytest.mark.parametrize("subject", ["Two\nlines", "Two\u2028lines", "A  gap", "Bell\x07"])
+def test_a_subject_is_one_line_of_ordinary_text(subject: str) -> None:
+    assert messages.problems(SAFE._replace(subject=subject), AS_OF)
+
+
+@pytest.mark.parametrize("hidden", ["\x00", "\x1b", "\ud800"])
+def test_a_message_has_no_hidden_characters(hidden: str) -> None:
+    unsafe = SAFE._replace(body=SAFE.body + hidden)
+    assert any("hidden" in problem for problem in messages.problems(unsafe, AS_OF))
+
+
 def test_an_unknown_sender_blocks_the_email() -> None:
     message = messages.to_parent(
         parent(at_risk(1)), "Chess League", "clubs", "chapters", messages.UNKNOWN_SENDER, AS_OF
     )
     assert len(messages.problems(message, AS_OF)) == 2
+
+
+@pytest.mark.parametrize(
+    ("address", "good"),
+    [
+        ("clubs@chess.example", True),
+        ("first.last+tag@mail.chess.example", True),
+        ("a@b.example, c@d.example", False),
+        ("Pat <pat@x.example>", False),
+        ("pat@x.example\nBcc: other@y.example", False),
+        ("a..b@x.example", False),
+        (".a@x.example", False),
+        ("ü@x.example", False),
+        ("a@kl\u2011x.example", False),
+        ("office(main)@x.example", False),
+        ("mailto:a@x.example", False),
+        ("a.@x.example", False),
+        ("a@-x.example", False),
+        ("o'brien+club@mail-1.x.example", True),
+        ("nobody", False),
+    ],
+)
+def test_knows_one_complete_address(address: str, good: bool) -> None:
+    assert messages.is_email_address(address) is good

@@ -9,13 +9,14 @@ from __future__ import annotations
 import datetime as dt
 import time
 from collections.abc import Callable, Sequence
+from email.errors import MessageError
 from pathlib import Path
 from typing import NamedTuple
 
 from filed_in_time import irs, mail, risk, sources, trial
 from filed_in_time.mail import Mailer, RefusedError, Settings
-from filed_in_time.messages import Sender, long_date
-from filed_in_time.store import REMINDER, Draft, Kind, Standing, Store
+from filed_in_time.messages import UNKNOWN_SENDER, Sender, long_date, same_address
+from filed_in_time.store import MADE_UP, REMINDER, Draft, Kind, Sent, Standing, Store
 
 BEFORE_A_REMINDER = dt.timedelta(days=21)
 OLDEST_FILES = dt.timedelta(days=45)
@@ -23,54 +24,64 @@ OLDEST_FILES = dt.timedelta(days=45)
 
 _WRITE_AGAIN = "Write it again with --draft --replace."
 
+_LONGEST_SEND = dt.timedelta(minutes=10)
+"""Far longer than one message can take, with every step limited to half a minute."""
+
 _GAP = 30.0
 """Seconds between messages, so they leave at the pace of a person."""
 
 
-def newest_files(data_dir: Path) -> dt.date:
-    """The date of the older of the two IRS files that say who is at risk."""
-    wanted = (sources.EPOSTCARDS, *sources.ACTIVE_LIST)
-    return min(sources.latest(source, data_dir).published for source in wanted)
-
-
 def refresh_standings(data_dir: Path, store: Store) -> dt.date:
-    """Look up every group we've drafted for in the newest IRS files, unless that's done."""
-    newest = newest_files(data_dir)
+    """Look up every group we've drafted for or researched, unless that's done for these files.
+
+    Returns the date of the older of the two IRS files that say who is at risk.
+    """
+    epostcards = sources.latest(sources.EPOSTCARDS, data_dir)
+    active = [sources.latest(source, data_dir) for source in sources.ACTIVE_LIST]
+    as_of = min(file.published for file in (epostcards, *active))
+    # Any of them changing matters, not just the oldest one.
+    files = " ".join(str(file.published) for file in (epostcards, *active))
     known = store.standings()
     wanted = store.subjects()
-    if any(ein not in known or known[ein].as_of < newest for ein in wanted):
-        epostcards = sources.latest(sources.EPOSTCARDS, data_dir).path
-        filings = {f.ein: f for f in irs.read_filings(epostcards) if f.ein in wanted}
-        active = [sources.latest(source, data_dir).path for source in sources.ACTIVE_LIST]
-        groups = {g.ein: g for g in irs.read_groups(active) if g.ein in wanted}
+    if any(ein not in known or known[ein].files != files for ein in wanted):
+        filings = {f.ein: f for f in irs.read_filings(epostcards.path) if f.ein in wanted}
+        groups = {g.ein: g for g in irs.read_groups(f.path for f in active) if g.ein in wanted}
         store.save_standings(
             {
-                ein: Standing(risk.assess(filing, groups.get(ein)), filing.year_end, newest)
+                ein: Standing(
+                    risk.assess(filing, groups.get(ein)),
+                    filing.year_end,
+                    as_of,
+                    ein in groups and groups[ein].is_parent,
+                    files,
+                )
                 for ein, filing in filings.items()
             }
         )
-    return newest
+    return as_of
 
 
 def reasons_to_wait(
-    draft: Draft, store: Store, today: dt.date, newest: dt.date | None
+    draft: Draft, store: Store, today: dt.date, newest: dt.date | None, sender: Sender
 ) -> list[str]:
     """Everything that stops this message from going out now. Empty means it may.
 
-    `newest` is the date of the newest IRS files here, if there are any.
+    `newest` is the date of the IRS files here, if there are any.
     """
     reasons = []
     if not store.is_approved(draft):
         reasons.append("You haven't approved this exact text and address.")
     if earlier := store.sent(draft.key):
         reasons.append(
-            f"The connection broke while sending it on {long_date(earlier.started_at)}, so it "
-            "may have gone out. Look in your Sent folder."
+            f"It was being sent on {long_date(earlier.day)} and may have gone out. Its page asks "
+            "you about that."
             if earlier.state == "started"
-            else f"It went out on {long_date(earlier.started_at)}."
+            else f"It went out on {long_date(earlier.day)}."
         )
     if why := store.why_never(draft.organization_key, draft.address):
         reasons.append(f"This organization or address must be left alone: {why}.")
+    if sender.name not in draft.message.body or sender.postal_address not in draft.message.body:
+        reasons.append("It isn't signed with the name and postal address in data/sender.toml.")
     if draft.is_answer:
         reply = store.reply(draft.reply_number)
         if reply is None or reply.from_address != draft.address.lower():
@@ -78,7 +89,11 @@ def reasons_to_wait(
         return reasons
 
     if store.has_answered(draft.organization_key):
-        reasons.append("They've answered, so no more outreach.")
+        reasons.append("They've been in touch, so no more outreach. See the Replies page.")
+    if store.unplaced():
+        reasons.append(
+            "The Replies page has an email that isn't matched to anyone. It could be them."
+        )
     if draft.is_reminder:
         reasons += _reminder(draft, store, today)
     if draft.due <= today:
@@ -95,18 +110,20 @@ def _reminder(draft: Draft, store: Store, today: dt.date) -> list[str]:
     first = store.sent(draft.organization_key)
     if first is None or first.state != "sent":
         return ["The first message hasn't gone out, as far as we know."]
-    if today - first.started_at.date() < BEFORE_A_REMINDER:
+    if today - first.day < BEFORE_A_REMINDER:
         return [f"It's less than {BEFORE_A_REMINDER.days} days since the first message."]
+    if same_address(first.address) != same_address(draft.address):
+        return [f"A reminder goes where the first message went: {first.address}"]
     return []
 
 
-def due_a_reminder(store: Store, today: dt.date) -> dict[str, dt.date]:
-    """Organizations that haven't answered their first message, and the day it went out."""
+def due_a_reminder(store: Store, today: dt.date) -> dict[str, Sent]:
+    """The first message to each organization that hasn't answered it in three weeks."""
     return {
-        send.organization: send.started_at.date()
+        send.organization: send
         for send in store.sends()
         if send.state == "sent"
-        and today - send.started_at.date() >= BEFORE_A_REMINDER
+        and today - send.day >= BEFORE_A_REMINDER
         and not store.sent(send.organization + REMINDER)
         and not store.has_answered(send.organization)
         and not store.why_never(send.organization, send.address)
@@ -152,14 +169,17 @@ class Outlook(NamedTuple):
     waiting: list[tuple[Draft, list[str]]]
 
 
-def outlook(store: Store, today: dt.date, newest: dt.date | None) -> Outlook:
-    """Sort the approved drafts that haven't gone out by whether they may go now."""
+def outlook(store: Store, today: dt.date, newest: dt.date | None, sender: Sender) -> Outlook:
+    """Sort the approved drafts that haven't gone out by whether they may go now.
+
+    Any that a mail server has turned down before come last, so they can't hold up the others.
+    """
     result = Outlook([], [], [])
-    for draft in store.approved():
+    for draft in sorted(store.approved(), key=lambda draft: store.was_refused(draft.key)):
         sent = store.sent(draft.key)
         if sent and sent.state == "sent":
             continue
-        if reasons := reasons_to_wait(draft, store, today, newest):
+        if reasons := reasons_to_wait(draft, store, today, newest, sender):
             result.waiting.append((draft, reasons))
         else:
             (result.ready if draft.channel == "email" else result.by_hand).append(draft)
@@ -199,36 +219,37 @@ def send_all(
 ) -> int:
     """Send up to the daily limit. Returns how many went out.
 
-    Each message is checked again just before it goes. The intention to send is saved first, so if
-    the connection breaks at the wrong moment, nothing is ever sent a second time by itself. If
-    the server refuses us, and not just one address, the run stops.
+    Each message is checked again just before it goes. It's put together completely and recorded
+    first, so if the connection breaks at the wrong moment, nothing is ever sent a second time by
+    itself. If the server refuses anything but a dead address, the run stops, because the problem
+    is probably ours.
     """
     check_ready(settings, sender)
-    already = sum(
-        send.method == "email" and send.state != "refused" and send.started_at.date() == today
-        for send in store.sends()
-    )
-    room = max(0, settings.daily_limit - already)
     count = 0
     for draft in drafts:
-        if count == room:
+        if store.sent_today() >= settings.daily_limit:
             say(f"That's {settings.daily_limit} today, the daily limit.")
             break
         if count:
             pause(_GAP)
-        if draft.channel != "email" or reasons_to_wait(draft, store, today, newest):
+        if draft.channel != "email" or reasons_to_wait(draft, store, today, newest, sender):
             continue
         message_id = mail.new_message_id(settings)
-        email = mail.compose(draft, sender, settings, message_id, _answers(draft, store))
-        store.start_send(draft, message_id)
         try:
-            mailer.send(email)
+            email = mail.compose(draft, sender, settings, message_id, _answers(draft, store))
+            raw = email.as_bytes()
+        except (ValueError, MessageError) as error:
+            say(f"Not sent: {draft.organization}. It can't be made into an email: {error}")
+            continue
+        if not store.start_send(draft, message_id, limit=settings.daily_limit):
+            continue
+        try:
+            mailer.send(draft.address, raw)
         except RefusedError as error:
             store.finish_send(message_id, "refused", str(error))
-            if not error.about_address:
+            if not error.bad_address:
                 raise
-            if error.bad_address:
-                store.never_contact("", draft.address, f"the mail server refused it: {error}")
+            store.never_contact("", draft.address, f"the mail server refused it: {error}")
             say(f"Refused: {draft.organization}. {error}")
             continue
         _finish(store, draft, message_id)
@@ -239,8 +260,10 @@ def send_all(
 
 def check_ready(settings: Settings, sender: Sender) -> None:
     """Refuse to send at all unless the owner has turned it on, under an honest name."""
-    if not settings.enabled:
+    if settings.enabled is not True:
         raise mail.MailError("sending is off. docs/sending.md explains how to turn it on")
+    if set(sender) & set(UNKNOWN_SENDER):
+        raise mail.MailError("nobody has signed the messages. Do that on the review page first")
     mail.check_identity(sender, settings)
 
 
@@ -250,23 +273,34 @@ def _finish(store: Store, draft: Draft, message_id: str) -> None:
         store.finish_reply(draft.reply_number)
 
 
-def record_by_hand(store: Store, draft: Draft, today: dt.date, newest: dt.date | None) -> list[str]:
+def record_by_hand(
+    store: Store, draft: Draft, today: dt.date, newest: dt.date | None, sender: Sender
+) -> list[str]:
     """Note that the owner sent an approved message themselves, such as through a web form.
 
     The same rules apply. Returns the reasons it shouldn't go out, if there are any.
     """
-    reasons = reasons_to_wait(draft, store, today, newest)
+    reasons = reasons_to_wait(draft, store, today, newest, sender)
     if not reasons:
         message_id = f"<by-hand.{draft.fingerprint[:32]}@localhost>"
-        store.start_send(draft, message_id, method="by hand")
-        _finish(store, draft, message_id)
+        if store.start_send(draft, message_id, method="by hand"):
+            _finish(store, draft, message_id)
     return reasons
+
+
+def is_in_progress(send: Sent) -> bool:
+    """Whether a message may still be on its way, so it's too early to ask if it went out."""
+    return send.state == "started" and _now() - send.started_at < _LONGEST_SEND
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(tz=dt.UTC)
 
 
 def settle_unknown(store: Store, draft: Draft, went_out: bool) -> None:
     """Record what the owner found out about a message that was cut off while sending."""
     send = store.sent(draft.key)
-    if send and send.state == "started":
+    if send and send.state == "started" and not is_in_progress(send):
         store.finish_send(
             send.message_id, "sent" if went_out else "refused", "settled by the owner"
         )
@@ -275,4 +309,4 @@ def settle_unknown(store: Store, draft: Draft, went_out: bool) -> None:
 def _answers(draft: Draft, store: Store) -> str:
     """The Message-ID of the reply an answer belongs to, so mail programs thread them."""
     reply = store.reply(draft.reply_number) if draft.is_answer else None
-    return reply.message_id if reply else ""
+    return "" if reply is None or reply.message_id.endswith(MADE_UP) else reply.message_id

@@ -100,6 +100,14 @@ def test_leaves_out_groups_that_filed_were_written_to_or_said_stop(store: Store)
     (draft,) = outreach.draft_groups(store.findings()[4:], PAT, store.standings())
     store.start_send(draft, "<1@x>")
     assert trial.eligible(store) == []
+    add(store, 6, address="C5@x.example")
+    assert trial.eligible(store) == [], "nor anyone at an address we've written to"
+
+
+def test_leaves_out_parent_organizations(store: Store) -> None:
+    add(store, 1)
+    store.save_standings({"000000001": STILL._replace(is_parent=True)})
+    assert trial.eligible(store) == []
 
 
 # The split
@@ -141,8 +149,8 @@ def test_with_too_few_groups_nobody_waits(store: Store) -> None:
 
 def test_groups_with_the_same_address_stay_together(store: Store) -> None:
     add(store, *range(1, 200))
-    add(store, *range(300, 320), address="Shared@x.example")
-    add(store, *range(320, 340), address="shared@x.example")
+    add(store, *range(300, 320), address="https://www.x.example/contact", kind="web form")
+    add(store, *range(320, 340), address="https://x.example/Contact/", kind="web form")
     drawn = {group.ein: group.half for group in trial.draw(store)}
     assert len({drawn[f"{number:09d}"] for number in range(300, 340)}) == 1
 
@@ -193,7 +201,8 @@ def test_the_february_half_hears_from_february(store: Store) -> None:
         store, draft, FEBRUARY - dt.timedelta(days=1)
     )
     assert why(store, draft, FEBRUARY) == ""
-    assert sending.reasons_to_wait(draft, store, FEBRUARY, JANUARY) == [], "the real rules agree"
+    reasons = sending.reasons_to_wait(draft, store, FEBRUARY, JANUARY, PAT)
+    assert reasons == [], "the real rules agree"
 
 
 def test_the_april_half_waits_for_april_and_for_the_result(store: Store) -> None:
@@ -204,9 +213,19 @@ def test_the_april_half_waits_for_april_and_for_the_result(store: Store) -> None
             store, message, APRIL - dt.timedelta(days=1)
         )
         assert "Record the test's result first" in why(store, message, APRIL)
-    assert sending.outlook(store, FEBRUARY, JANUARY).ready == []
+    assert sending.outlook(store, FEBRUARY, JANUARY, PAT).ready == []
     store.save_results([Result("000000001", False, APRIL), Result("000000002", False, APRIL)])
     assert why(store, draft, APRIL) == ""
+
+
+def test_nobody_in_the_april_half_hears_early_about_another_group(store: Store) -> None:
+    add(store, *range(1, 201))
+    trial.draw(store)
+    april = next(group for group in store.drawn() if group.half is Half.APRIL)
+    add(store, 900, address=april.address.upper(), due=dt.date(2027, 6, 15))
+    other = next(finding for finding in store.findings() if finding.target.ein == "000000900")
+    (draft,) = outreach.draft_groups([other], PAT, store.standings())
+    assert "hears from us on April 14, 2027" in why(store, draft, FEBRUARY)
 
 
 def test_a_group_outside_the_test_can_hear_once_the_split_is_made(store: Store) -> None:

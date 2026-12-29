@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from made_up import MAY
 from test_messages import AS_OF, write
+from test_research import TARGET
 
 from filed_in_time import messages
 from filed_in_time.messages import UNKNOWN_SENDER, Message, Sender
@@ -173,6 +174,39 @@ def test_refuses_a_database_from_another_version(tmp_path: Path) -> None:
         raw.execute("CREATE TABLE drafts (id INTEGER)")
     with pytest.raises(StoreError, match="another version"), open_store(tmp_path):
         pass
+
+
+def test_an_approval_that_was_cancelled_never_comes_back(store: Store) -> None:
+    store.approve(DRAFT.key, DRAFT.fingerprint)
+    store.edit(DRAFT.key, "new@chess.example", DRAFT.message)
+    store.edit(DRAFT.key, DRAFT.address, DRAFT.message)
+    assert current(store).fingerprint == DRAFT.fingerprint
+    assert store.approved() == [], "even though it reads as it did"
+    store.approve(DRAFT.key, DRAFT.fingerprint)
+    store.save([DRAFT], replace=True)
+    assert store.approved() == [], "starting over needs a new approval, too"
+
+
+def test_nothing_waits_for_another_command_to_finish(tmp_path: Path) -> None:
+    """Research can run for an hour. Someone may ask us to stop meanwhile."""
+    with open_store(tmp_path) as research, open_store(tmp_path) as page:
+        research.save_sample([TARGET])
+        assert len(page.sample()) == 1
+        page.never_contact("parent:0042", "a@x.example", "they asked us to stop")
+        assert research.why_never("parent:0042", "")
+
+
+def test_several_changes_are_made_together_or_not_at_all(store: Store) -> None:
+    broken = DRAFT._replace(evidence=(DRAFT.evidence[0]._replace(claim=None),))  # type: ignore[arg-type]
+    with pytest.raises(sqlite3.IntegrityError):
+        store.save([broken])
+    assert current(store) == DRAFT
+
+
+def test_two_spellings_of_a_web_address_are_one(store: Store) -> None:
+    store.never_contact("", "https://www.Chess.example/contact/", "they asked us to stop")
+    assert store.why_never("", "http://chess.example/contact#form")
+    assert not store.why_never("", "https://chess.example/about")
 
 
 def test_upgrades_an_older_database_and_keeps_what_is_in_it(tmp_path: Path) -> None:

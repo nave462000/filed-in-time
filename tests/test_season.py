@@ -1,17 +1,19 @@
 """A whole season in miniature, through the real commands: from the split in January to the last
-message in April. Only the clock, the mail server and the pause between messages are stand-ins.
+message in April. Only the clock and the pause between messages are stand-ins. The mail goes through
+real servers on this computer.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 from collections import Counter
+from email import message_from_bytes, policy
 from pathlib import Path
 
 import pytest
+from conftest import MailServers
 from fake_claude import ANSWER
 from made_up import DECEMBER_2023, group, write_irs_files
-from test_cli_mail import FakeServer, mailbox
 from test_mail import TOML
 from test_outreach import SENDER, run
 from test_replies import email
@@ -27,11 +29,16 @@ GROUPS = range(1, 211)
 class Season:
     """Moves the clock, publishes IRS files and remembers who has heard from us."""
 
-    def __init__(self, data: Path, patch: pytest.MonkeyPatch, said: pytest.CaptureFixture[str]):
-        self.data, self.patch, self.said = data, patch, said
-        self.server = FakeServer()
+    def __init__(
+        self,
+        data: Path,
+        servers: MailServers,
+        patch: pytest.MonkeyPatch,
+        said: pytest.CaptureFixture[str],
+    ) -> None:
+        self.data, self.servers, self.patch, self.said = data, servers, patch, said
         self.heard: Counter[str] = Counter()
-        patch.setattr(mail, "SmtpMailer", self.server)
+        self.last_text = ""
         patch.setenv(mail.PASSWORD_VARIABLE, "secret")
         patch.setattr("filed_in_time.sending._GAP", 0)
 
@@ -59,21 +66,30 @@ class Season:
 
     def send(self) -> set[int]:
         """Send all that may go. Returns the numbers of the groups that heard."""
-        self.server.emails = []
+        self.servers.smtp.delivered.clear()
         self.run("send", "--now")
-        reached = [str(message["To"]) for message in self.server.emails]
-        self.heard.update(reached)
-        return {int(address.removeprefix("c").partition("@")[0]) for address in reached}
+        for address, raw in self.servers.smtp.delivered:
+            self.heard[address] += 1
+            self.last_text = message_from_bytes(raw, policy=policy.default).get_content()
+        return {
+            int(address.removeprefix("c").partition("@")[0])
+            for address, _ in self.servers.smtp.delivered
+        }
+
+    def receive(self, raw: bytes, month: int, day: int) -> None:
+        self.servers.imap.put(raw, dt.datetime(2027, month, day, 20, tzinfo=dt.UTC))
 
 
 @pytest.fixture
 def season(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    servers: MailServers,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> Season:
     """210 researched groups, each with its contact checked by hand."""
     (tmp_path / "sender.toml").write_text(SENDER)
-    settings = 'imap_host = "imap.x.example"\nenabled = true\ndaily_limit = 500\n'
-    (tmp_path / "mail.toml").write_text(TOML + settings)
+    (tmp_path / "mail.toml").write_text(TOML + "enabled = true\ndaily_limit = 500\n")
     with open_store(tmp_path) as store:
         for number in GROUPS:
             target = TARGET._replace(ein=f"{number:09d}", name=f"EXAMPLE GROUP {number}")
@@ -82,7 +98,7 @@ def season(
             checks = {"claims": ["found on the page"] * 3, "contact": "found on the page"}
             store.save_finding(target, {**ANSWER, "contact": contact}, checks)
             store.save_hand_check(target.ein, HandCheck("yes", "yes", "", dt.date(2027, 1, 20)))
-    return Season(tmp_path, monkeypatch, capsys)
+    return Season(tmp_path, servers, monkeypatch, capsys)
 
 
 def test_a_whole_season(season: Season) -> None:
@@ -108,16 +124,14 @@ def test_a_whole_season(season: Season) -> None:
 
     # One asks us to stop, one asks a question, and the rest of the half gets a reminder.
     stops, asks, *others = sorted(told)
-    replies = [
-        email("Stop", From=f"c{stops}@x.example", In_Reply_To="", Message_ID="<1@x.example>"),
-        email("Who?", From=f"c{asks}@x.example", In_Reply_To="", Message_ID="<2@x.example>"),
-    ]
-    mailbox(season.patch, *replies)
+    new = {"In_Reply_To": "", "Subject": "Your email"}
+    season.receive(email("Stop", From=f"c{stops}@x.example", Message_ID="<1@x>", **new), 2, 2)
     assert "1 asked us to stop" in season.run("replies")
     season.publish("2027-02-20", filed=early_birds | set(others[:10]))
     season.on(2, 23)
     season.run("research", "--remind")
     season.approve_everything()
+    season.receive(email("Who?", From=f"c{asks}@x.example", Message_ID="<2@x>", **new), 2, 23)
     assert season.send() == set(others[10:]), "not to those who filed, answered or said stop"
     assert max(season.heard.values()) == 2
 
@@ -139,6 +153,6 @@ def test_a_whole_season(season: Season) -> None:
 
     # Then everyone in the April half who still needs to file hears, with fresh facts.
     assert season.send() == april - filed
-    assert "as of April 9, 2027" in season.server.emails[0].get_content()
+    assert "as of April 9, 2027" in season.last_text
     assert set(season.heard.values()) == {1, 2}
     assert season.run("measure", "--result") == result, "and the result stays what it was"

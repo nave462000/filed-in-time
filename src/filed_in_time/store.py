@@ -96,6 +96,11 @@ CREATE TABLE hand_checks (              -- a person's verdict after reading the 
 ) STRICT;
 """,
     """
+-- Goes up with every change to a draft. A decision counts only for the revision it was made on, so
+-- an approval that an edit cancelled can't come back when the old text does.
+ALTER TABLE drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE decisions ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+
 CREATE TABLE subjects (                 -- the groups each draft is about, as it describes them
     draft_key  TEXT NOT NULL,
     ein        TEXT NOT NULL,
@@ -107,7 +112,9 @@ CREATE TABLE standings (                -- where those groups stand in the newes
     ein        TEXT PRIMARY KEY,
     status     TEXT NOT NULL,
     last_filed TEXT NOT NULL,           -- YYYY-MM
-    as_of      TEXT NOT NULL
+    as_of      TEXT NOT NULL,           -- the older of the two files' dates
+    is_parent  INTEGER NOT NULL,
+    files      TEXT NOT NULL            -- the dates of all the files this comes from
 ) STRICT;
 
 CREATE TABLE sends (                    -- every message that went out, or may have
@@ -120,7 +127,8 @@ CREATE TABLE sends (                    -- every message that went out, or may h
     method       TEXT NOT NULL CHECK (method IN ('email', 'by hand')),
     state        TEXT NOT NULL CHECK (state IN ('started', 'sent', 'refused')),
     note         TEXT NOT NULL,
-    started_at   TEXT NOT NULL
+    started_at   TEXT NOT NULL,
+    day          TEXT NOT NULL          -- the same moment as a date on this computer's calendar
 ) STRICT;
 CREATE UNIQUE INDEX nothing_is_sent_twice ON sends (draft_key) WHERE state != 'refused';
 CREATE TRIGGER sends_are_never_deleted BEFORE DELETE ON sends
@@ -138,7 +146,7 @@ CREATE TRIGGER what_was_sent_is_never_deleted BEFORE DELETE ON drafts
 CREATE TABLE do_not_contact (           -- for good
     id           INTEGER PRIMARY KEY,
     organization TEXT NOT NULL,
-    address      TEXT NOT NULL,         -- in lower case
+    address      TEXT NOT NULL,         -- as messages.same_address writes it
     reason       TEXT NOT NULL,
     added_at     TEXT NOT NULL
 ) STRICT;
@@ -150,7 +158,7 @@ CREATE TRIGGER do_not_contact_never_changes BEFORE UPDATE ON do_not_contact
 CREATE TABLE replies (
     id           INTEGER PRIMARY KEY,
     message_id   TEXT NOT NULL UNIQUE,  -- the reply's own
-    organization TEXT NOT NULL,
+    organization TEXT NOT NULL,         -- blank until someone says who it's about
     from_address TEXT NOT NULL,
     received_at  TEXT NOT NULL,
     subject      TEXT NOT NULL,
@@ -180,6 +188,7 @@ CREATE TABLE draw (                     -- which half of the test each group is 
     ein        TEXT PRIMARY KEY,
     half       TEXT NOT NULL CHECK (half IN ('February', 'April')),
     last_filed TEXT NOT NULL,           -- YYYY-MM
+    address    TEXT NOT NULL,           -- as messages.same_address writes it
     drawn_at   TEXT NOT NULL
 ) STRICT;
 CREATE TRIGGER the_draw_never_changes BEFORE UPDATE ON draw
@@ -228,6 +237,10 @@ ANSWER = "answer:"
 """Starts the key of an answer, which goes on with the organization's key and the reply's number."""
 
 
+MADE_UP = "@localhost>"
+"""Ends an ID that we gave a message ourselves, because it had none that could be used."""
+
+
 class Kind(StrEnum):
     """What a reply turned out to be."""
 
@@ -258,6 +271,9 @@ class Standing(NamedTuple):
     status: str
     last_filed: Month
     as_of: dt.date
+    is_parent: bool = False
+    files: str = ""
+    """The dates of all the files this comes from."""
 
 
 class Sent(NamedTuple):
@@ -272,6 +288,8 @@ class Sent(NamedTuple):
     """"started" means the connection broke and nobody knows. It's never sent again by itself."""
     note: str
     started_at: dt.datetime
+    day: dt.date
+    """The day it went out, on this computer's calendar."""
 
 
 class Half(StrEnum):
@@ -288,6 +306,8 @@ class Drawn(NamedTuple):
     half: Half
     last_filed: Month
     """The last filing the IRS had from it on the day of the draw."""
+    address: str = ""
+    """Its contact, as messages.same_address writes it."""
 
 
 class Result(NamedTuple):
@@ -302,6 +322,7 @@ class SavedReply(NamedTuple):
     id: int
     message_id: str
     organization: str
+    """Blank if nobody has said yet who it's about."""
     from_address: str
     received_at: dt.datetime
     subject: str
@@ -323,6 +344,8 @@ class Draft(NamedTuple):
     evidence: tuple[Evidence, ...] = ()
     edited: bool = False
     subjects: tuple[Subject, ...] = ()
+    revision: int = 1
+    """Goes up with every change, even one that's later undone."""
 
     @property
     def organization_key(self) -> str:
@@ -353,10 +376,11 @@ class Draft(NamedTuple):
     def problems(self) -> list[str]:
         """Reasons this draft can't be approved."""
         found = messages.problems(self.message, self.as_of)
-        pattern = r"[^@\s,;<>]+@[^@\s,;<>]+\.[a-zA-Z]{2,}"
         if self.channel == "web form":
-            pattern = r"https://[^\s/]+\.[^\s]+"
-        if not re.fullmatch(pattern, self.address):
+            is_complete = re.fullmatch(r"https://[^\s/]+\.[^\s]+", self.address) is not None
+        else:
+            is_complete = messages.is_email_address(self.address)
+        if not is_complete:
             found.append(f"This isn't one complete address for {self.channel}: {self.address}")
         return found
 
@@ -404,7 +428,8 @@ class Finding(NamedTuple):
 def open_store(data_dir: Path) -> Iterator[Store]:
     data_dir.mkdir(parents=True, exist_ok=True)
     path = data_dir / "filed-in-time.sqlite3"
-    connection = sqlite3.connect(path)
+    # Every change saves itself, so nothing keeps the file locked while a command waits.
+    connection = sqlite3.connect(path, timeout=30, isolation_level=None)
     connection.row_factory = sqlite3.Row
     try:
         connection.execute("PRAGMA foreign_keys = ON")
@@ -414,8 +439,7 @@ def open_store(data_dir: Path) -> Iterator[Store]:
             raise StoreError(f"{path} was made by another version of this program. Move it aside")
         for number, step in enumerate(_STEPS[version:], version + 1):
             connection.executescript(f"BEGIN; {step} PRAGMA user_version = {number}; COMMIT;")
-        with connection:
-            yield Store(connection)
+        yield Store(connection)
     finally:
         connection.close()
 
@@ -423,6 +447,17 @@ def open_store(data_dir: Path) -> Iterator[Store]:
 class Store:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
+
+    @contextmanager
+    def _together(self) -> Iterator[None]:
+        """Make several changes as one: all of them or, if anything goes wrong, none."""
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self._connection.execute("ROLLBACK")
+            raise
+        self._connection.execute("COMMIT")
 
     # Drafts
 
@@ -439,44 +474,49 @@ class Store:
             if self.sent(draft.key) or (theirs and not replace):
                 kept += 1
                 continue
-            self._connection.execute("DELETE FROM drafts WHERE key = ?", (draft.key,))
-            row = self._connection.execute(
-                "INSERT INTO drafts (key, organization, recipient, channel, address, subject, "
-                "body, as_of, due) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    draft.key,
-                    draft.organization,
-                    draft.recipient,
-                    draft.channel,
-                    draft.address,
-                    draft.message.subject,
-                    draft.message.body,
-                    draft.as_of.isoformat(),
-                    draft.due.isoformat(),
-                ),
-            )
-            self._connection.execute("DELETE FROM subjects WHERE draft_key = ?", (draft.key,))
-            self._connection.executemany(
-                "INSERT INTO subjects (draft_key, ein, last_filed) VALUES (?, ?, ?)",
-                [(draft.key, subject.ein, str(subject.last_filed)) for subject in draft.subjects],
-            )
-            self._connection.executemany(
-                "INSERT INTO evidence (draft_id, claim, source_url, checked_on, quote, dated, "
-                "page_check) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [
-                    (
-                        row.lastrowid,
-                        item.claim,
-                        item.source_url,
-                        item.checked_on.isoformat(),
-                        item.quote,
-                        item.dated,
-                        item.page_check,
-                    )
-                    for item in draft.evidence
-                ],
-            )
+            with self._together():
+                self._save(draft, earlier.revision + 1 if earlier else 1)
         return kept
+
+    def _save(self, draft: Draft, revision: int) -> None:
+        self._connection.execute("DELETE FROM drafts WHERE key = ?", (draft.key,))
+        row = self._connection.execute(
+            "INSERT INTO drafts (key, organization, recipient, channel, address, subject, "
+            "body, as_of, due, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                draft.key,
+                draft.organization,
+                draft.recipient,
+                draft.channel,
+                draft.address,
+                draft.message.subject,
+                draft.message.body,
+                draft.as_of.isoformat(),
+                draft.due.isoformat(),
+                revision,
+            ),
+        )
+        self._connection.execute("DELETE FROM subjects WHERE draft_key = ?", (draft.key,))
+        self._connection.executemany(
+            "INSERT INTO subjects (draft_key, ein, last_filed) VALUES (?, ?, ?)",
+            [(draft.key, subject.ein, str(subject.last_filed)) for subject in draft.subjects],
+        )
+        self._connection.executemany(
+            "INSERT INTO evidence (draft_id, claim, source_url, checked_on, quote, dated, "
+            "page_check) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    row.lastrowid,
+                    item.claim,
+                    item.source_url,
+                    item.checked_on.isoformat(),
+                    item.quote,
+                    item.dated,
+                    item.page_check,
+                )
+                for item in draft.evidence
+            ],
+        )
 
     def drafts(self) -> list[Draft]:
         rows = self._connection.execute("SELECT * FROM drafts ORDER BY due, id").fetchall()
@@ -517,14 +557,16 @@ class Store:
                     "SELECT * FROM subjects WHERE draft_key = ? ORDER BY ein", (row["key"],)
                 )
             ),
+            revision=row["revision"],
         )
 
     def edit(self, key: str, address: str, message: Message) -> None:
-        """Save the owner's own wording. An approval of the old wording no longer applies."""
+        """Save the owner's own wording. A change cancels any approval, for good."""
         if self.sent(key):
             raise ApprovalError("This has gone out, so its text is kept as it was.")
         self._connection.execute(
-            "UPDATE drafts SET address = ?, subject = ?, body = ?, edited = 1 WHERE key = ?",
+            "UPDATE drafts SET address = ?1, subject = ?2, body = ?3, edited = 1, "
+            "revision = revision + (address != ?1 OR subject != ?2 OR body != ?3) WHERE key = ?4",
             (address, message.subject, message.body, key),
         )
 
@@ -532,8 +574,9 @@ class Store:
         """Fill in the sender wherever a draft is still missing one."""
         for blank, value in zip(messages.UNKNOWN_SENDER, sender, strict=True):
             self._connection.execute(
-                "UPDATE drafts SET body = replace(body, ?, ?) WHERE instr(body, ?)",
-                (blank, value, blank),
+                "UPDATE drafts SET body = replace(body, ?1, ?2), revision = revision + 1 "
+                "WHERE instr(body, ?1)",
+                (blank, value),
             )
 
     # Decisions
@@ -557,17 +600,19 @@ class Store:
 
     def _decide(self, draft: Draft, verdict: str, reason: str) -> None:
         self._connection.execute(
-            "INSERT INTO decisions (draft_key, verdict, fingerprint, reason, decided_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (draft.key, verdict, draft.fingerprint, reason, _now()),
+            "INSERT INTO decisions (draft_key, verdict, fingerprint, reason, decided_at, "
+            "revision) VALUES (?, ?, ?, ?, ?, ?)",
+            (draft.key, verdict, draft.fingerprint, reason, _now(), draft.revision),
         )
 
     def decision(self, draft: Draft) -> Decision | None:
-        """The owner's latest decision, if it was about this exact text and recipient."""
+        """The owner's latest decision, if the draft hasn't changed since."""
         row = self._connection.execute(
             "SELECT * FROM decisions WHERE draft_key = ? ORDER BY id DESC LIMIT 1", (draft.key,)
         ).fetchone()
-        if row is None or row["fingerprint"] != draft.fingerprint:
+        if row is None:
+            return None
+        if (row["fingerprint"], row["revision"]) != (draft.fingerprint, draft.revision):
             return None
         decided_at = dt.datetime.fromisoformat(row["decided_at"])
         return Decision(row["verdict"], row["reason"], decided_at)
@@ -588,14 +633,22 @@ class Store:
 
     # Sending
 
-    def start_send(self, draft: Draft, message_id: str, method: str = "email") -> None:
-        """Record that a message is about to go out, and save that before it does.
+    def start_send(
+        self, draft: Draft, message_id: str, method: str = "email", limit: int | None = None
+    ) -> bool:
+        """Record that a message is about to go out, before it does.
 
         If anything fails after this, the record stays, and the message can't be sent again.
+        Returns False, and records nothing, if there's a record already or if `limit` emails have
+        gone out today. One statement does it all, so two runs at once can't both get through.
         """
-        self._connection.execute(
-            "INSERT INTO sends (draft_key, organization, address, fingerprint, message_id, method, "
-            "state, note, started_at) VALUES (?, ?, ?, ?, ?, ?, 'started', '', ?)",
+        now = _now()
+        added = self._connection.execute(
+            "INSERT OR IGNORE INTO sends (draft_key, organization, address, fingerprint, "
+            "message_id, method, state, note, started_at, day) "
+            "SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'started', '', ?7, ?8 WHERE ?9 IS NULL OR ?9 > "
+            "(SELECT count(*) FROM sends "
+            "WHERE method = 'email' AND state != 'refused' AND day = ?8)",
             (
                 draft.key,
                 draft.organization_key,
@@ -603,16 +656,17 @@ class Store:
                 draft.fingerprint,
                 message_id,
                 method,
-                _now(),
+                now,
+                _local_day(now).isoformat(),
+                limit,
             ),
         )
-        self._connection.commit()
+        return added.rowcount > 0
 
     def finish_send(self, message_id: str, state: str, note: str = "") -> None:
         self._connection.execute(
             "UPDATE sends SET state = ?, note = ? WHERE message_id = ?", (state, note, message_id)
         )
-        self._connection.commit()
 
     def sends(self) -> list[Sent]:
         return [_sent(row) for row in self._connection.execute("SELECT * FROM sends ORDER BY id")]
@@ -624,22 +678,46 @@ class Store:
         )
         return next(map(_sent, rows), None)
 
+    def sent_today(self) -> int:
+        """How many emails have gone out today, or may have."""
+        row = self._connection.execute(
+            "SELECT count(*) AS count FROM sends "
+            "WHERE method = 'email' AND state != 'refused' AND day = ?",
+            (_local_day(_now()).isoformat(),),
+        ).fetchone()
+        return int(row["count"])
+
+    def was_refused(self, draft_key: str) -> bool:
+        """Whether a mail server has turned this draft down before."""
+        query = "SELECT 1 FROM sends WHERE draft_key = ? AND state = 'refused' LIMIT 1"
+        return any(self._connection.execute(query, (draft_key,)))
+
+    def stop(self, organization: str, person: str) -> None:
+        """Someone there asked us to stop. Leave alone the organization and whoever asked.
+
+        That goes for every address we've used for it as well, because the same address can serve
+        another organization.
+        """
+        used = [send.address for send in self.sends() if send.organization == organization]
+        for address in {person, *used}:
+            self.never_contact(organization, address, "they asked us to stop")
+
     def never_contact(self, organization: str, address: str, reason: str) -> None:
         """Leave an organization, an address or both alone, for good."""
-        entry = (organization, address.lower(), reason)
+        entry = (organization, messages.same_address(address), reason)
         self._connection.execute(
             "INSERT INTO do_not_contact (organization, address, reason, added_at) "
             "SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM do_not_contact "
             "WHERE organization = ?1 AND address = ?2 AND reason = ?3)",
             (*entry, _now()),
         )
-        self._connection.commit()
 
     def why_never(self, organization: str, address: str) -> str:
         """Why this organization or address must be left alone. Blank if it needn't be."""
         row = self._connection.execute(
-            "SELECT reason FROM do_not_contact WHERE organization = ? OR address = ? LIMIT 1",
-            (organization, address.lower()),
+            "SELECT reason FROM do_not_contact WHERE (organization != '' AND organization = ?) "
+            "OR (address != '' AND address = ?) LIMIT 1",
+            (organization, messages.same_address(address)),
         ).fetchone()
         return row["reason"] if row else ""
 
@@ -649,14 +727,23 @@ class Store:
         return {row["ein"] for row in rows}
 
     def save_standings(self, standings: dict[str, Standing]) -> None:
-        self._connection.executemany(
-            "INSERT OR REPLACE INTO standings (ein, status, last_filed, as_of) VALUES (?, ?, ?, ?)",
-            [
-                (ein, standing.status, str(standing.last_filed), standing.as_of.isoformat())
-                for ein, standing in standings.items()
-            ],
-        )
-        self._connection.commit()
+        with self._together():
+            self._connection.executemany(
+                "INSERT OR REPLACE INTO standings "
+                "(ein, status, last_filed, as_of, is_parent, files) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        ein,
+                        standing.status,
+                        str(standing.last_filed),
+                        standing.as_of.isoformat(),
+                        standing.is_parent,
+                        standing.files,
+                    )
+                    for ein, standing in standings.items()
+                ],
+            )
 
     def out_of_date(self, draft_key: str, newest: dt.date) -> int:
         """How many groups in a draft no longer stand the way it says, going by the newest files."""
@@ -671,7 +758,11 @@ class Store:
     def standings(self) -> dict[str, Standing]:
         return {
             row["ein"]: Standing(
-                row["status"], _month(row["last_filed"]), dt.date.fromisoformat(row["as_of"])
+                row["status"],
+                _month(row["last_filed"]),
+                dt.date.fromisoformat(row["as_of"]),
+                bool(row["is_parent"]),
+                row["files"],
             )
             for row in self._connection.execute("SELECT * FROM standings")
         }
@@ -704,7 +795,6 @@ class Store:
                 done,
             ),
         )
-        self._connection.commit()
         return saved.rowcount > 0
 
     def sort_reply(self, number: int, kind: Kind, summary: str = "") -> None:
@@ -713,11 +803,20 @@ class Store:
             "UPDATE replies SET kind = ?, summary = iif(? = '', summary, ?) WHERE id = ?",
             (kind, summary, summary, number),
         )
-        self._connection.commit()
+
+    def place_reply(self, number: int, organization: str) -> None:
+        """Say which organization a reply is about."""
+        self._connection.execute(
+            "UPDATE replies SET organization = ? WHERE id = ?", (organization, number)
+        )
+
+    def unplaced(self) -> int:
+        """How many emails nobody has matched to an organization, or set aside, yet."""
+        query = "SELECT count(*) AS waiting FROM replies WHERE organization = '' AND NOT done"
+        return int(self._connection.execute(query).fetchone()["waiting"])
 
     def finish_reply(self, number: int) -> None:
         self._connection.execute("UPDATE replies SET done = 1 WHERE id = ?", (number,))
-        self._connection.commit()
 
     def replies(self) -> list[SavedReply]:
         """Every reply, the newest first."""
@@ -729,33 +828,42 @@ class Store:
         return next(map(_reply, rows), None)
 
     def has_answered(self, organization: str) -> bool:
-        """Whether a person there has written back or been in touch some other way."""
+        """Whether someone there may have been in touch.
+
+        An email that looks automatic counts until the owner has read it and set it aside. Help
+        desks label what people write as automatic, too.
+        """
         return any(
             self._connection.execute(
-                "SELECT 1 FROM replies WHERE organization = ? AND kind NOT IN (?, ?) LIMIT 1",
-                (organization, Kind.AUTOMATIC, Kind.BOUNCED),
+                "SELECT 1 FROM replies WHERE organization = ? AND kind != ? "
+                "AND NOT (kind = ? AND done) LIMIT 1",
+                (organization, Kind.BOUNCED, Kind.AUTOMATIC),
             )
         )
 
     # The test. trial.py holds its rules.
 
     def save_draw(self, drawn: Iterable[Drawn]) -> None:
-        self._connection.executemany(
-            "INSERT INTO draw (ein, half, last_filed, drawn_at) VALUES (?, ?, ?, ?)",
-            [(group.ein, group.half, str(group.last_filed), _now()) for group in drawn],
-        )
-        self._connection.commit()
+        with self._together():
+            self._connection.executemany(
+                "INSERT INTO draw (ein, half, last_filed, address, drawn_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                [(g.ein, g.half, str(g.last_filed), g.address, _now()) for g in drawn],
+            )
 
     def drawn(self) -> list[Drawn]:
         rows = self._connection.execute("SELECT * FROM draw ORDER BY ein")
-        return [Drawn(row["ein"], Half(row["half"]), _month(row["last_filed"])) for row in rows]
+        return [
+            Drawn(row["ein"], Half(row["half"]), _month(row["last_filed"]), row["address"])
+            for row in rows
+        ]
 
     def save_results(self, results: Iterable[Result]) -> None:
-        self._connection.executemany(
-            "INSERT INTO results (ein, filed, as_of, recorded_at) VALUES (?, ?, ?, ?)",
-            [(result.ein, result.filed, result.as_of.isoformat(), _now()) for result in results],
-        )
-        self._connection.commit()
+        with self._together():
+            self._connection.executemany(
+                "INSERT INTO results (ein, filed, as_of, recorded_at) VALUES (?, ?, ?, ?)",
+                [(r.ein, r.filed, r.as_of.isoformat(), _now()) for r in results],
+            )
 
     def results(self) -> list[Result]:
         rows = self._connection.execute("SELECT * FROM results ORDER BY ein")
@@ -770,13 +878,14 @@ class Store:
         """Add groups to the sample, after the ones already in it."""
         query = "SELECT coalesce(max(position), 0) AS last FROM sample"
         last = self._connection.execute(query).fetchone()["last"]
-        self._connection.executemany(
-            "INSERT INTO sample (ein, position, target) VALUES (?, ?, ?)",
-            [
-                (target.ein, position, target.to_json())
-                for position, target in enumerate(targets, last + 1)
-            ],
-        )
+        with self._together():
+            self._connection.executemany(
+                "INSERT INTO sample (ein, position, target) VALUES (?, ?, ?)",
+                [
+                    (target.ein, position, target.to_json())
+                    for position, target in enumerate(targets, last + 1)
+                ],
+            )
 
     def sample(self) -> list[Target]:
         rows = self._connection.execute("SELECT target FROM sample ORDER BY position")
@@ -797,7 +906,6 @@ class Store:
                 reply.request_id,
             ),
         )
-        self._connection.commit()
 
     def costs(self) -> list[float]:
         """What each call made to research a group has cost."""
@@ -819,7 +927,6 @@ class Store:
             "VALUES (?, ?, ?, ?)",
             (target.ein, json.dumps(answer), json.dumps(page_checks), _now()),
         )
-        self._connection.commit()
 
     def save_hand_check(self, ein: str, check: HandCheck) -> None:
         self._connection.execute(
@@ -863,6 +970,7 @@ def _sent(row: sqlite3.Row) -> Sent:
         row["state"],
         row["note"],
         dt.datetime.fromisoformat(row["started_at"]),
+        dt.date.fromisoformat(row["day"]),
     )
 
 
@@ -883,6 +991,10 @@ def _reply(row: sqlite3.Row) -> SavedReply:
 
 def _month(text: str) -> Month:
     return Month(int(text[:4]), int(text[5:]))
+
+
+def _local_day(moment: str) -> dt.date:
+    return dt.datetime.fromisoformat(moment).astimezone().date()
 
 
 def _now() -> str:
