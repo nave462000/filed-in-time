@@ -42,7 +42,7 @@ class PlanError(Exception):
 
 def eligible(store: Store) -> list[Finding]:
     """Groups whose contact a person has checked, that still need to file, and that can wait."""
-    standings = store.standings()
+    standings, left_out = store.standings(), store.left_out()
     # Whoever has heard from us, soon will, or has written to us can't be in the half that waits.
     in_touch = {same_address(send.address) for send in store.sends()}
     in_touch |= {same_address(d.address) for d in store.drafts() if not d.key.startswith("group:")}
@@ -51,6 +51,7 @@ def eligible(store: Store) -> list[Finding]:
         finding
         for finding in store.findings()
         if finding.holds_up
+        and finding.organization_key not in left_out
         and survey.can_be_written_to(finding.answer)
         # A chapter may hear from its head office, which could have had an email from us.
         and not finding.target.is_chapter
@@ -61,7 +62,7 @@ def eligible(store: Store) -> list[Finding]:
         and standing.status == Status.AT_RISK
         and standing.last_filed == finding.target.last_filed
         and same_address(finding.answer["contact"]["value"]) not in in_touch
-        and not store.why_never(f"group:{finding.target.ein}", finding.answer["contact"]["value"])
+        and not store.why_never(finding.organization_key, finding.answer["contact"]["value"])
     ]
 
 

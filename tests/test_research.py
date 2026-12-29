@@ -62,6 +62,17 @@ def test_a_draw_can_be_repeated() -> None:
     assert len({target.ein for target in first}) == 10
 
 
+def test_places_keep_their_order_as_groups_come_and_go() -> None:
+    pool = [TARGET._replace(ein=f"{n:09d}") for n in range(1000)]
+    places = [research.place(target, seed=1) for target in pool]
+    assert len(set(places)) == 1000
+    assert max(places) < 2**63, "so the database can hold it"
+    assert places == [research.place(target, seed=1) for target in pool]
+    assert places != [research.place(target, seed=2) for target in pool]
+    first_half = sum(place < 2**55 for place in places)
+    assert 430 < first_half < 570, "each half of the range gets about half of them"
+
+
 def test_the_question_gives_the_facts_on_file_and_todays_date() -> None:
     text = research.question(TARGET, TODAY)
     assert "Today is December 29, 2026" in text

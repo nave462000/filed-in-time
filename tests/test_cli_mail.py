@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import subprocess
 import urllib.parse
 from email import message_from_bytes
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 import pytest
 from conftest import MailServers
 from fake_claude import FakeClaude, final
-from made_up import DECEMBER_2023, chapter, write_irs_files
+from made_up import DECEMBER_2023, chapter, head_office, write_irs_files
 from test_mail import TOML
 from test_outreach import NOTES, SENDER, run
 from test_replies import email, sorted_as
@@ -34,7 +35,7 @@ def password(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def data(tmp_path: Path) -> Path:
     """A folder with one approved email, ready to go, and sending turned on."""
-    write_irs_files(tmp_path, now=[chapter(1)], last_filed={1: DECEMBER_2023})
+    write_irs_files(tmp_path, now=[head_office(9), chapter(1)], last_filed={1: DECEMBER_2023})
     (tmp_path / "parents.toml").write_text(NOTES)
     (tmp_path / "sender.toml").write_text(SENDER)
     (tmp_path / "mail.toml").write_text(TOML + "enabled = true\n")
@@ -75,6 +76,28 @@ def test_send_says_what_still_needs_a_decision(
     assert servers.smtp.delivered == []
 
 
+def test_the_rehearsal_in_the_guide_works(
+    data: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It's the owner's only try before real people hear from us, so its own command runs here."""
+    guide = (Path(__file__).parent.parent / "docs" / "sending.md").read_text()
+    command = (
+        guide.partition("## Trying it on yourself first")[2].split("```")[1].removeprefix("bash")
+    )
+    here = tmp_path / "elsewhere"
+    here.mkdir()
+    (here / "data").symlink_to(data)
+    subprocess.run(["bash", "-c", command], cwd=here, check=True)  # noqa: S603, S607
+    rehearsal = data / "rehearsal"
+    run(rehearsal, "parents", "--draft", "--today", "2027-01-05")
+    with open_store(rehearsal) as store:
+        (draft,) = store.drafts()
+        store.approve(draft.key, draft.fingerprint)
+    capsys.readouterr()
+    run(rehearsal, "send")
+    assert "1 can go out by email now" in capsys.readouterr().out
+
+
 def test_send_now_sends_what_was_approved_once(
     data: Path, servers: MailServers, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -109,7 +132,9 @@ def test_send_explains_what_has_to_wait(
     data: Path, servers: MailServers, capsys: pytest.CaptureFixture[str]
 ) -> None:
     newer = ("2026-12-07", "2027-01-04")
-    write_irs_files(data, now=[chapter(1)], last_filed={1: Month(2026, 12)}, published=newer)
+    write_irs_files(
+        data, now=[head_office(9), chapter(1)], last_filed={1: Month(2026, 12)}, published=newer
+    )
     run(data, "send", "--now")
     assert "The group has filed or left the IRS list since" in capsys.readouterr().out
     assert servers.smtp.delivered == []
@@ -119,7 +144,12 @@ def test_a_group_that_is_gone_from_the_newest_file_does_not_hear(
     data: Path, servers: MailServers, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Ten rows of the real file can't be read. The active list may not have changed since."""
-    write_irs_files(data, now=[chapter(1)], last_filed={}, published=("2026-12-07", "2027-01-04"))
+    write_irs_files(
+        data,
+        now=[head_office(9), chapter(1)],
+        last_filed={},
+        published=("2026-12-07", "2027-01-04"),
+    )
     run(data, "send", "--now")
     assert "The group has filed or left the IRS list since" in capsys.readouterr().out
     assert servers.smtp.delivered == []
@@ -243,7 +273,9 @@ def reminded(data: Path, servers: MailServers, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr("filed_in_time.cli._today", lambda: later)
     monkeypatch.setattr("filed_in_time.store._now", lambda: f"{later}T17:00:00+00:00")
     fresh = ("2027-01-20", "2027-01-20")
-    write_irs_files(data, now=[chapter(1)], last_filed={1: DECEMBER_2023}, published=fresh)
+    write_irs_files(
+        data, now=[head_office(9), chapter(1)], last_filed={1: DECEMBER_2023}, published=fresh
+    )
     run(data, "parents", "--remind", "--today", str(later))
     with open_store(data) as store:
         reminder = store.draft(f"{KEY}:reminder")

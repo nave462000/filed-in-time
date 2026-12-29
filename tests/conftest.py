@@ -7,15 +7,17 @@ import shutil
 import socket
 import subprocess
 import time
+import urllib.request
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
+from made_up import write_lists
 from mail_servers import ImapServer, SmtpServer
 
-from filed_in_time import pages, sources
+from filed_in_time import sources
 
 SENT_AT = "2027-01-05T17:00:00+00:00"
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -34,19 +36,37 @@ def california(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def no_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every made-up website is somewhere on the internet, as far as the program can tell."""
-    monkeypatch.setattr(pages, "_numbers", lambda host: ["203.0.114.7"])
+def offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test connects to anything but a server that it started itself.
+
+    As far as the program can tell, every made-up website is somewhere on the internet.
+    """
+    connect, look_up = socket.create_connection, socket.getaddrinfo
+
+    def only_here(address: tuple[str, int], *args: Any, **options: Any) -> socket.socket:
+        if address[0] not in ("localhost", "127.0.0.1"):
+            raise OSError(f"no test should connect to {address[0]}")
+        return connect(address, *args, **options)
+
+    def made_up(host: str, *args: Any, **options: Any) -> Any:
+        host.encode("idna")  # The first thing that a real look-up does. Some names can't be.
+        is_here = host in ("localhost", "127.0.0.1")
+        return look_up(host if is_here else "203.0.114.7", *args, **options)
+
+    monkeypatch.setattr(socket, "create_connection", only_here)
+    monkeypatch.setattr(socket, "getaddrinfo", made_up)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
 
 
 @pytest.fixture(scope="session")
 def certificate(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
-    """A certificate for "localhost", made for this run."""
+    """A certificate for "localhost" and "garden.example", made for this run."""
     folder = tmp_path_factory.mktemp("certificate")
     paths = folder / "certificate.pem", folder / "key.pem"
     command = [
         "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
-        "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+        "-subj", "/CN=localhost",
+        "-addext", "subjectAltName=DNS:localhost,DNS:garden.example",
         "-out", str(paths[0]), "-keyout", str(paths[1]),
     ]  # fmt: skip
     try:
@@ -104,6 +124,7 @@ def data_dir(tmp_path: Path) -> Path:
         target = _place(region, "2026-12-07", data)
         header = (FIXTURES / "active-list.csv").read_text("latin-1").splitlines()[0]
         target.write_text(header + "\n", "latin-1")
+    write_lists(data, barred={1: "Suspended", 2: "Cease and Desist Order"})
     return data
 
 

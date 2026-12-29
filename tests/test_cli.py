@@ -1,15 +1,26 @@
 """Run the real commands on the made-up files."""
 
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
 from conftest import CANARY, FIXTURES
-from made_up import DECEMBER_2023, chapter, epostcard, group, write_irs_files, zipped
+from made_up import (
+    DECEMBER_2023,
+    chapter,
+    epostcard,
+    group,
+    write_irs_files,
+    write_lists,
+    zipped,
+)
+from test_research import TARGET
 from test_visit import Web
 
-from filed_in_time import pages, sources, survey, websites
+from filed_in_time import pages, research, sources, survey, visit, websites
 from filed_in_time.cli import main
+from filed_in_time.deadlines import Month
 from filed_in_time.research import Target
 from filed_in_time.sources import CachedFile, Source
 from filed_in_time.store import open_store
@@ -40,6 +51,27 @@ def test_report_before_fetch_says_what_to_do(tmp_path: Path) -> None:
         run(tmp_path, "report")
 
 
+def test_one_file_that_cannot_be_had_does_not_keep_the_others_away(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def all_but_two(source: Source, folder: Path) -> tuple[CachedFile, bool]:
+        if source in (sources.REVOCATIONS, sources.BARRED_IN_CALIFORNIA):
+            raise sources.DownloadError(f"{source.url}: HTTP Error 500")
+        return sources.latest(source, folder), True
+
+    monkeypatch.setattr(sources, "fetch", all_but_two)
+    with pytest.raises(SystemExit) as error:
+        run(data_dir, "fetch")
+    assert str(error.value) == (
+        "filed-in-time: couldn't download everything:\n"
+        f"- {sources.REVOCATIONS.url}: HTTP Error 500\n"
+        f"- {sources.BARRED_IN_CALIFORNIA.url}: HTTP Error 500"
+    )
+    output = capsys.readouterr().out
+    assert "snapshot saved" in output
+    assert "treasury-sanctions-aliases: downloaded the copy from 2026-12-16" in output
+
+
 def test_fetch_always_leaves_a_snapshot(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -49,7 +81,9 @@ def test_fetch_always_leaves_a_snapshot(
     monkeypatch.setattr(sources, "fetch", already_have)
     run(data_dir, "fetch")
     assert (data_dir / "snapshots" / "epostcards-2026-12-24.csv.gz").exists()
-    assert "snapshot saved" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "snapshot saved" in output
+    assert "treasury-sanctions: already have the copy from 2026-12-16" in output
 
     run(data_dir, "fetch")
     assert "snapshot saved" not in capsys.readouterr().out
@@ -70,9 +104,10 @@ def with_websites(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         {
             "https://one.example": "<h1>Example Group 1</h1>May 2, 2026<p>info@one.example",
             "https://five.example": "For sale",
+            "https://www.irs.gov/robots.txt": "",  # So it knows that it's online.
         }
     )
-    monkeypatch.setattr(pages, "download", lambda url, timeout: web(url))
+    monkeypatch.setattr(pages, "open_once", lambda url, timeout=0: web(url))
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
     return tmp_path
 
@@ -92,6 +127,30 @@ def test_reads_the_websites_of_single_groups_once(
     with open_store(with_websites) as store:
         assert [finding.target.ein for finding in store.findings()] == ["000000001"]
         assert store.sites().keys() == {"000000001", "000000002", "000000005"}
+
+
+def test_goes_through_the_sites_in_one_random_order(with_websites: Path) -> None:
+    """However often it's stopped, the contacts found first are a random part of them all."""
+    places = {
+        ein: research.place(TARGET._replace(ein=ein), seed=2)
+        for ein in ("000000001", "000000002", "000000005")
+    }
+    in_order = sorted(places, key=lambda ein: places[ein])
+    assert in_order != sorted(places), "or this test would show nothing"
+    for count in (1, 2, 3):
+        run(with_websites, "websites", *DATES, "--limit", "1", "--seed", "2")
+        with open_store(with_websites) as store:
+            assert store.sites().keys() == set(in_order[:count])
+
+
+def test_reads_no_site_of_a_group_that_is_left_out(
+    with_websites: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_lists(with_websites, barred={1: "Revoked"}, published="2027-01-06")
+    run(with_websites, "websites", *DATES)
+    assert "1 of 4 groups are left out, because a public authority" in capsys.readouterr().out
+    with open_store(with_websites) as store:
+        assert store.sites().keys() == {"000000002", "000000005"}
 
 
 def test_stopping_is_no_accident(
@@ -127,7 +186,82 @@ def test_leaves_claudes_groups_to_claude(with_websites: Path, asked: list[str]) 
         assert store.sites().keys() == {"000000002"}, "the only one in another state"
 
 
-def test_never_pays_for_a_contact_that_was_free(with_websites: Path, asked: list[str]) -> None:
+def test_never_pays_for_a_group_that_is_left_out(with_websites: Path, asked: list[str]) -> None:
+    run(with_websites, "research", *DATES, "--sample", "3")
+    drawn = set(asked)
+    asked.clear()
+    everyone = {1, 3, 4, 5}
+    write_lists(with_websites, dict.fromkeys(everyone, "Suspended"), published="2027-01-06")
+    run(with_websites, "research", *DATES, "--sample", "100")
+    assert asked == []
+    with open_store(with_websites) as store:
+        assert {target.ein for target in store.sample()} == drawn, "and no more are drawn"
+
+
+def test_a_group_with_a_contact_can_still_be_drawn(with_websites: Path, asked: list[str]) -> None:
+    """Otherwise the sample wouldn't be random. survey.py skips it, so nobody pays for it."""
     run(with_websites, "websites", *DATES)
     run(with_websites, "research", *DATES)
-    assert sorted(asked) == ["000000003", "000000004", "000000005"]
+    assert sorted(asked) == ["000000001", "000000003", "000000004", "000000005"]
+
+
+def test_reads_no_site_that_another_group_gave_too(with_websites: Path) -> None:
+    """The other one isn't even at risk, so only the whole file can tell."""
+    path = sources.latest(sources.EPOSTCARDS, with_websites).path
+    with zipfile.ZipFile(path) as archive:
+        rows = archive.read("data.txt").decode("latin-1")
+    neighbor = epostcard("000000099", Month(2026, 12), field_8="WWW.ONE.EXAMPLE/")
+    zipped(path, f"{rows}\n{neighbor}")
+    run(with_websites, "websites", *DATES)
+    with open_store(with_websites) as store:
+        assert store.sites().keys() == {"000000002", "000000005"}
+
+
+def test_can_try_the_sites_again_that_did_not_open(
+    with_websites: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(with_websites, "websites", *DATES)
+    with open_store(with_websites) as store:
+        assert store.sites()["000000002"] == "the site doesn't open"
+    capsys.readouterr()
+    run(with_websites, "websites", *DATES)
+    assert "Reading" not in capsys.readouterr().out
+    run(with_websites, "websites", *DATES, "--again", "--limit", "1")
+    output = capsys.readouterr().out
+    assert "Reading 1." in output
+    assert "# Contacts on the websites of 3 groups" in output, "the others still count"
+
+
+@pytest.mark.parametrize(
+    ("how", "is_tried"),
+    [
+        (visit.NOT_OPEN, True),
+        (visit.HALF_OPEN, True),
+        (visit.TOO_BUSY, True),
+        (websites.UNREADABLE, True),
+        (visit.TURNED_AWAY, False),
+        ("the site doesn't show the group's name", False),
+    ],
+)
+def test_tries_again_only_where_the_answer_may_not_last(
+    with_websites: Path, how: str, is_tried: bool
+) -> None:
+    """A site that turned us away has answered."""
+    with open_store(with_websites) as store:
+        store.save_site(TARGET._replace(ein="000000001"), 0, how)
+    run(with_websites, "websites", *DATES, "--again")
+    with open_store(with_websites) as store:
+        assert (store.sites()["000000001"] == websites.CONTACT) is is_tried
+
+
+def test_says_so_when_this_computer_is_offline(
+    with_websites: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def nothing(url: str, timeout: float = 0) -> pages.Download:
+        raise pages.PageError("no network")
+
+    monkeypatch.setattr(pages, "open_once", nothing)
+    with pytest.raises(SystemExit, match="seems to be offline"):
+        run(with_websites, "websites", *DATES)
+    with open_store(with_websites) as store:
+        assert not store.sites()

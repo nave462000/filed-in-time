@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import shutil
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from email import message_from_bytes
 from email.message import EmailMessage
 from email.policy import default
@@ -14,14 +15,15 @@ from typing import Any
 import pytest
 from conftest import SENT_AT
 from fake_claude import ANSWER
-from made_up import DECEMBER_2023, MAY, chapter, write_irs_files
+from made_up import DECEMBER_2023, MAY, chapter, group, head_office, write_irs_files, write_lists
 from test_mail import SENDER, SETTINGS
 from test_messages import at_risk, parent
 from test_research import TARGET
 from test_store import DRAFT, ask_to_stop, bounce_back
 
-from filed_in_time import mail, messages, sending
+from filed_in_time import irs, mail, messages, sending, sources
 from filed_in_time.deadlines import Month
+from filed_in_time.irs import Group
 from filed_in_time.mail import MailError, RefusedError, Settings
 from filed_in_time.messages import Message
 from filed_in_time.risk import Status
@@ -73,6 +75,7 @@ def store(tmp_path: Path) -> Iterator[Store]:
 
 def add(store: Store, *drafts: Draft) -> None:
     store.save(drafts)
+    store.save_screening({draft.organization_key: "" for draft in drafts}, TODAY)
     for draft in drafts:
         store.approve(draft.key, draft.fingerprint)
 
@@ -81,8 +84,13 @@ def send(store: Store, outbox: Outbox, today: dt.date = TODAY, **settings: objec
     chosen = SETTINGS._replace(**settings)  # type: ignore[arg-type]
     drafts = store.approved()
     return sending.send_all(
-        store, outbox, drafts, SENDER, chosen, today, NEWEST, lambda text: None, lambda gap: None
+        store, outbox, drafts, SENDER, chosen, today, look_up, lambda text: None, lambda gap: None
     )
+
+
+def look_up() -> dt.date:
+    """The tests say for themselves how everyone stands."""
+    return NEWEST
 
 
 def why(
@@ -118,7 +126,7 @@ def test_a_request_to_stop_counts_until_the_last_moment(store: Store) -> None:
         ask_to_stop(store, other.key)
 
     sending.send_all(
-        store, outbox, [READY, other], SENDER, SETTINGS, TODAY, NEWEST,
+        store, outbox, [READY, other], SENDER, SETTINGS, TODAY, look_up,
         lambda text: None, someone_asks_during_the_pause,
     )  # fmt: skip
     assert gaps == [30]
@@ -589,7 +597,7 @@ def test_keeps_to_the_daily_limit_across_runs(
     ):
         monkeypatch.setattr("filed_in_time.store._now", lambda now=now: now)
         sent = sending.send_all(
-            store, outbox, others, SENDER, chosen, day, NEWEST, lambda text: None, lambda gap: None
+            store, outbox, others, SENDER, chosen, day, look_up, lambda text: None, lambda gap: None
         )
         assert sent == expected
 
@@ -628,13 +636,134 @@ def test_looks_groups_up_in_the_newest_files(tmp_path: Path) -> None:
         store.save([READY._replace(subjects=(ONE, TWO, three, gone))])
         assert sending.refresh_standings(tmp_path, store) == NEWEST
         standings = store.standings()
-    usual = STILL._replace(files="2026-12-24" + " 2026-12-07" * 4)
+    usual = STILL._replace(files=standings[ONE.ein].files)
     assert standings == {
         ONE.ein: usual,
         TWO.ein: usual._replace(last_filed=Month(2025, 12)),
         three.ein: usual._replace(status=Status.FILED_SINCE),
         gone.ein: usual._replace(status=Status.MISSING, last_filed=None),
     }
+
+
+def test_looks_again_after_every_fetch_and_every_update_of_the_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A list can change twice in a day, and a rule can be corrected."""
+    write_irs_files(tmp_path, now=[chapter(1)], last_filed={1: DECEMBER_2023})
+    looked = 0
+    read_groups = irs.read_groups
+
+    def count(paths: Iterable[Path]) -> Iterator[Group]:
+        nonlocal looked
+        looked += 1
+        return read_groups(paths)
+
+    monkeypatch.setattr(irs, "read_groups", count)
+    with open_store(tmp_path) as store:
+        store.save([READY._replace(subjects=(ONE,))])
+        for _ in range(2):
+            sending.refresh_standings(tmp_path, store)
+        assert looked == 1
+        sources.latest(sources.SANCTIONED, tmp_path).path.touch()
+        for _ in range(2):
+            sending.refresh_standings(tmp_path, store)
+        assert looked == 2
+        monkeypatch.setattr(sending, "_program", lambda: "another one")
+        sending.refresh_standings(tmp_path, store)
+        assert looked == 3
+
+
+def test_the_mark_of_the_program_changes_with_its_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sending, "__file__", str(tmp_path / "sending.py"))
+    marks = set()
+    for code in ("one = 1", "one = 2"):
+        (tmp_path / "risk.py").write_text(code)
+        sending._program.cache_clear()
+        marks.add(sending._program())
+    sending._program.cache_clear()
+    assert len(marks) == 2
+
+
+@pytest.mark.parametrize("failure", ["a list can't be read", "someone presses Ctrl-C"])
+def test_a_look_up_that_breaks_off_starts_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Otherwise the next run would think that everyone has been looked up."""
+    write_irs_files(tmp_path, now=[head_office(9), chapter(1)], last_filed={1: DECEMBER_2023})
+    draft = READY._replace(subjects=(ONE,))
+    with open_store(tmp_path) as store:
+        add(store, draft)
+        sending.refresh_standings(tmp_path, store)
+        assert why(store, draft) == ""
+        write_lists(tmp_path, barred={9: "Cease and Desist Order"}, published="2027-01-04")
+        sanctions = sources.latest(sources.SANCTIONED, tmp_path).path
+        rows = sanctions.read_text()
+        with monkeypatch.context() as broken:
+            if "Ctrl-C" in failure:
+                broken.setattr(Store, "save_screening", raise_interrupt)
+            else:
+                sanctions.write_text("something,else\n")
+            for _ in range(2):
+                with pytest.raises((KeyboardInterrupt, irs.FormatError)):
+                    sending.refresh_standings(tmp_path, store)
+        sanctions.write_text(rows)
+        sending.refresh_standings(tmp_path, store)
+        assert "Attorney General has ordered it to stop" in why(store, draft)
+
+
+def test_an_outdated_look_up_never_replaces_a_newer_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review page may still be reading the old files when `send` is done with the new ones."""
+    write_irs_files(tmp_path, now=[head_office(9), chapter(1)], last_filed={1: DECEMBER_2023})
+    read_groups, save = irs.read_groups, Store.save_screening
+    saved = []
+
+    def meanwhile(paths: Iterable[Path]) -> Iterator[Group]:
+        monkeypatch.setattr(irs, "read_groups", read_groups)
+        write_lists(tmp_path, barred={9: "Cease and Desist Order"}, published="2027-01-04")
+        with open_store(tmp_path) as another_window:
+            sending.refresh_standings(tmp_path, another_window)
+        return read_groups(paths)
+
+    def note(store: Store, left_out: Mapping[str, str], checked: dt.date) -> None:
+        saved.append(bool(left_out[READY.organization_key]))
+        save(store, left_out, checked)
+
+    monkeypatch.setattr(irs, "read_groups", meanwhile)
+    monkeypatch.setattr(Store, "save_screening", note)
+    draft = READY._replace(subjects=(ONE,))
+    with open_store(tmp_path) as store:
+        store.save([draft])
+        assert sending.refresh_standings(tmp_path, store) == dt.date(2026, 12, 7)
+        assert saved == [True]
+        assert "has ordered it to stop" in why(store, draft)
+
+
+def test_a_list_that_comes_in_during_a_run_counts_from_the_next_message_on(tmp_path: Path) -> None:
+    offices = [head_office(9), head_office(8, parent="0043")]
+    write_irs_files(tmp_path, now=[*offices, chapter(1)], last_filed={1: DECEMBER_2023})
+    first = READY._replace(subjects=(ONE,))
+    second = first._replace(key="parent:0043", address="other@chess.example")
+    outbox = Outbox()
+
+    def a_list_comes_in(gap: float) -> None:
+        write_lists(tmp_path, barred={8: "Revoked"}, published="2027-01-04")
+
+    with open_store(tmp_path) as store:
+        add(store, first, second)
+        sent = sending.send_all(
+            store, outbox, [first, second], SENDER, SETTINGS, TODAY,
+            lambda: sending.refresh_standings(tmp_path, store), lambda text: None, a_list_comes_in,
+        )  # fmt: skip
+    assert sent == 1
+    assert [email["To"] for email in outbox.emails] == [first.address]
+
+
+def raise_interrupt(*args: object) -> None:
+    raise KeyboardInterrupt
 
 
 @pytest.mark.parametrize("changed", [("2026-12-07", "2027-01-08"), ("2027-01-11", "2026-12-24")])
@@ -665,8 +794,72 @@ def test_a_single_group_waits_until_a_person_has_confirmed_its_contact(store: St
     draft = READY._replace(key=f"group:{TARGET.ein}")
     unconfirmed = "haven't confirmed its contact"
     assert unconfirmed in why(store, draft)
-    for verdict, waits in (("yes", False), ("unsure", True)):
-        store.save_hand_check(TARGET.ein, HandCheck("yes", verdict, "", TODAY))
+    for verdict, left_out, waits in (
+        ("yes", False, False),
+        ("unsure", False, True),
+        ("yes", True, True),
+    ):
+        store.save_hand_check(TARGET.ein, HandCheck("yes", verdict, "", TODAY, left_out))
         assert (unconfirmed in why(store, draft)) is waits
         assert (unconfirmed in why(store, draft._replace(key=draft.key + REMINDER))) is waits
     assert unconfirmed not in why(store), "a parent organization has no such check"
+
+
+def test_nothing_goes_to_anyone_an_authority_has_acted_against_since(tmp_path: Path) -> None:
+    """They weren't on any list yet when their message was approved."""
+    about = (Subject(TARGET.ein, DECEMBER_2023),)
+    single = DRAFT._replace(key=f"group:{TARGET.ein}", subjects=about)
+    to_office = DRAFT._replace(key="parent:0042", subjects=about)
+    left_out = "left out, because California's Attorney General has suspended or revoked its"
+    write_irs_files(
+        tmp_path,
+        now=[group(1), chapter(4), head_office(5)],
+        last_filed={1: DECEMBER_2023},
+    )
+
+    def screened(store: Store, barred: dict[int, str], day: str) -> tuple[bool, bool]:
+        write_lists(tmp_path, barred, published=day)
+        sending.refresh_standings(tmp_path, store)
+        reminder = single._replace(key=single.key + REMINDER)
+        assert (left_out in why(store, single)) is (left_out in why(store, reminder))
+        return left_out in why(store, single), left_out in why(store, to_office)
+
+    with open_store(tmp_path) as store:
+        store.save([single])
+        assert screened(store, {}, "2026-12-25") == (False, False)
+        store.save([to_office])
+        assert "against recent lists" in why(store, to_office)
+        assert screened(store, {}, "2026-12-25") == (False, False)
+        assert "against recent lists" not in why(store, to_office), "a new draft is looked up"
+        only_members = {1: "Suspended", 4: "Suspended"}
+        assert screened(store, only_members, "2026-12-26") == (True, False), "the office may know"
+        assert screened(store, {5: "Revoked"}, "2026-12-27") == (False, True)
+        assert screened(store, {}, "2026-12-28") == (False, False), "it was cleared"
+
+
+def test_nothing_goes_to_a_head_office_that_cannot_be_looked_up(tmp_path: Path) -> None:
+    """If it isn't on the IRS's list, it may have lost its own status."""
+    draft = READY._replace(subjects=(ONE,))
+    gone = "its head office isn't on the IRS's list of active nonprofits"
+    with open_store(tmp_path) as store:
+        store.save([draft])
+        for now, is_gone in (([chapter(1)], True), ([head_office(9), chapter(1)], False)):
+            write_irs_files(tmp_path, now=now, last_filed={1: DECEMBER_2023})
+            store.save_standings({ONE.ein: STILL})  # So it looks again, though no date changed.
+            sending.refresh_standings(tmp_path, store)
+            assert (gone in why(store, draft)) is is_gone
+
+
+def test_nothing_goes_out_unless_the_lists_are_recent(tmp_path: Path) -> None:
+    """The state may not have changed its list for months. What counts is when we last looked."""
+    old = "hasn't been checked against recent lists"
+    write_irs_files(tmp_path, now=[head_office(9), chapter(1)], last_filed={1: DECEMBER_2023})
+    with open_store(tmp_path) as store:
+        store.save([READY._replace(subjects=(ONE,))])
+        assert old in why(store), "it was never looked up"
+        for checked, waits in (("2026-11-20", True), ("2026-11-21", False)):
+            write_lists(tmp_path, {}, published="2026-06-01", checked=checked)
+            for later in Path(tmp_path / "lists").glob("*/2026-12-16"):
+                shutil.rmtree(later)
+            sending.refresh_standings(tmp_path, store)
+            assert (old in why(store)) is waits

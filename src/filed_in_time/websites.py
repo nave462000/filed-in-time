@@ -9,18 +9,20 @@ where a person checks it against the site before anyone is written to.
 from __future__ import annotations
 
 import datetime as dt
+import queue
 import re
-import unicodedata
+import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, NamedTuple
 
-from filed_in_time import messages, survey, visit
-from filed_in_time.pages import PageCheck
+from filed_in_time import names, pages, survey, visit
+from filed_in_time.pages import PageCheck, PageError
 from filed_in_time.research import Target
 from filed_in_time.store import Source, Store
-from filed_in_time.visit import Page, Site, SiteError, is_walled, site_name
+from filed_in_time.visit import Page, Site, SiteError, host_of, is_walled
 
 _TWO_YEARS = dt.timedelta(days=731)
 
@@ -33,79 +35,6 @@ class Quote(NamedTuple):
     date: str = ""
 
 
-# Comparing names
-
-_WORD = re.compile(r"(?:[A-Za-z]\.){2,}|[^\W_]+(?:['\u2019][^\W_]+)*|%")
-_ADDRESS = re.compile(
-    r"(?<!\S)\S+@\S+|\b(?:https?://|www\.)\S+|(?<![\w-])[\w-]+\.(?:com|org|net|info|us)\b", re.I
-)
-_SMALL = (
-    "the", "of", "and", "for", "in", "at", "on", "to", "a", "an",
-    "inc", "incorporated", "corp", "corporation", "llc", "ltd", "limited", "nfp",
-)  # fmt: skip
-_EVERYWHERE = {"st": "saint", "ste": "sainte", "ft": "fort", "mt": "mount", "ctr": "center"}
-_IN_NAMES = _EVERYWHERE | {
-    "assn": "association", "assoc": "association", "fdn": "foundation", "soc": "society",
-    "natl": "national", "intl": "international", "dept": "department", "org": "organization",
-    "univ": "university", "hist": "historical", "vol": "volunteer", "elem": "elementary",
-    "fest": "festival", "theatre": "theater", "centre": "center", "%": "percent",
-}  # fmt: skip
-_IN_TOWNS = _EVERYWHERE | {
-    "n": "north", "s": "south", "e": "east", "w": "west", "sn": "san", "mtn": "mountain",
-    "pt": "point", "cty": "city", "hts": "heights", "bch": "beach", "spg": "spring",
-    "spgs": "springs", "spr": "springs", "isl": "island", "is": "island", "jct": "junction",
-    "vlg": "village", "vly": "valley", "pk": "park", "lk": "lake", "hbr": "harbor",
-    "twp": "township", "frk": "fork", "grv": "grove", "hls": "hills", "crk": "creek",
-    "rch": "ranch",
-}  # fmt: skip
-
-
-class _Word(NamedTuple):
-    plain: str
-    start: int
-    end: int
-
-
-def _words(text: str, spelled_out: Mapping[str, str]) -> list[_Word]:
-    """The words that tell one name from another, spelled one way, and where each one stands.
-
-    Web and email addresses don't count. A parked page shows its address, too.
-    """
-    text = _ADDRESS.sub(lambda match: " " * len(match.group()), text)
-    words = []
-    for match in _WORD.finditer(text):
-        letters = unicodedata.normalize("NFKD", match.group())
-        plain = "".join(c for c in letters.lower() if c.isalnum() or c == "%")
-        spelled = [spelled_out.get(plain, plain)]
-        if plain in ("us", "usa") and match.group().isupper():
-            spelled = ["united", "states"]
-        # "Friends" and "Friend's" are the same as "FRIEND S", which is how the IRS writes it.
-        words += [
-            _Word(word.rstrip("s"), match.start(), match.end())
-            for word in spelled
-            if word not in _SMALL
-        ]
-    return words
-
-
-def _find(wanted: str, line: str, spelled_out: Mapping[str, str] = _IN_NAMES) -> str:
-    """The part of a line that says the same as `wanted`, even if its words are split differently.
-
-    So "SeaGlass" is the same as "SEA GLASS".
-    """
-    whole = "".join(word.plain for word in _words(wanted, spelled_out))
-    words = _words(line, spelled_out)
-    for first, start in enumerate(words):
-        joined = ""
-        for word in words[first:]:
-            joined += word.plain
-            if joined and joined == whole:
-                return line[start.start : word.end]
-            if not whole.startswith(joined):
-                break
-    return ""
-
-
 # Whose site is it?
 
 
@@ -114,7 +43,7 @@ def names_the_group(target: Target, site: Site) -> tuple[Quote, str] | None:
     article = target.name.split()[0]
     for page in site.pages:
         for line in (page.title, *page.lines):
-            if spelled := _find(target.name, line):
+            if spelled := names.find(target.name, line):
                 before, _, _ = line.partition(spelled)
                 if article in ("A", "AN", "THE") and before.upper().endswith(f"{article} "):
                     spelled = before[-len(article) - 1 :] + spelled
@@ -122,25 +51,46 @@ def names_the_group(target: Target, site: Site) -> tuple[Quote, str] | None:
     return None
 
 
-def shows_the_place(target: Target, site: Site, name: str = "") -> Quote | None:
+def is_someone_elses(site: Site) -> Quote | None:
+    """Where the site says it isn't the group's.
+
+    Some people take over a lapsed address, keep the name and own up to it in the fine print.
+    """
+    for page in site.pages:
+        for line in page.lines:
+            if found := _first(_NOT_THE_GROUP, line):
+                return Quote(page.url, _shorten(line, found))
+    return None
+
+
+_NOT_THE_GROUP = re.compile(
+    r"\bnot (?:affiliated|associated|connected) with (?:any organi[sz]ation|(?:its|the) former"
+    r"|the original)|\bnot the original (?:\w+ )?(?:organi[sz]ation|group|club)",
+    re.IGNORECASE,
+)
+
+
+def shows_the_place(target: Target, site: Site, name: str = "") -> tuple[Quote, bool] | None:
     """Where the site mentions the group's tax ID or town, or else its state.
 
-    Best is a mention outside the group's own name, which may have the town in it.
+    Best is a mention outside the group's own name, which may have the town in it. The second part
+    says whether it's that good: a tax ID or a town, and not just part of the name.
     """
     ein = re.compile(rf"\b{target.ein[:2]}-?{target.ein[2:]}\b")
     state = _STATES.get(target.state, "")
     in_state = re.compile(rf"\b{state}\b|,\s*{target.state}\b") if state else None
-    looks: tuple[Callable[[str], str], ...] = (
-        lambda line: _first(ein, line),
-        lambda line: _find(target.city, line, _IN_TOWNS),
-        lambda line: _first(in_state, line) if in_state else "",
+    looks: tuple[tuple[Callable[[str], str], bool], ...] = (
+        (lambda line: _first(ein, line), True),
+        (lambda line: names.find(target.city, line, names.IN_TOWNS), True),
+        (lambda line: _first(in_state, line) if in_state else "", False),
     )
     for ignored in dict.fromkeys((name, "")):
-        for look in looks:
+        for look, is_precise in looks:
             for page in site.pages:
                 for line in (page.title, *page.lines):
                     if found := look(line.replace(ignored, "|") if ignored else line):
-                        return Quote(page.url, _shorten(line, found))
+                        quote = Quote(page.url, _shorten(line, found))
+                        return quote, is_precise and ignored == name
     return None
 
 
@@ -181,7 +131,7 @@ def _shorten(line: str, around: str, most: int = 25) -> str:
     words = line.split()
     if len(words) <= most:
         return line
-    before = len(line[: line.index(around)].split())
+    before = len(line.partition(around)[0].split())
     start = min(max(0, before - most // 2), len(words) - most)
     return " ".join(words[start : start + most])
 
@@ -199,9 +149,10 @@ _DATES = (
     re.compile(r"(?<!\d)(?P<year>20\d\d)-(?P<month>\d\d)-(?P<day>\d\d)"),
 )
 _MONTH_AND_YEAR = re.compile(rf"{_MONTH},? {_THIS_CENTURY}", re.IGNORECASE)
+_CALENDAR = re.compile(rf"{_MONTH_AND_YEAR.pattern}|\b(prev(ious)?|next|today)\b|\W|\d", re.I)
 _STREET = r"st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|ct|court|hwy|highway"
 _YEAR = re.compile(  # Not in a price, phone number, forecast, graduating class or street address.
-    r"(?<![\w/$.,#-])(?<!\d\d\d )(?<!\bby )(?<!until )(?<!through )(?<!class of )"
+    r"(?<![\w/$.,#-])(?<!\d\d\d )(?<!\bby )(?<!until )(?<!through )(?<!class of )(?<!20\d\d and )"
     r"(20\d\d)(?![\w/%]|[.,]\d)"
     rf"(?!(?: [\w.]+){{1,3}} (?:{_STREET})\b)",
     re.IGNORECASE,
@@ -250,12 +201,15 @@ def _dates(line: str, today: dt.date) -> Iterator[tuple[dt.date, str, str]]:
                 yield day, match.group(), day.isoformat()
     if found:
         return
-    for match in _MONTH_AND_YEAR.finditer(line):
-        found = True
+    months = list(_MONTH_AND_YEAR.finditer(line))
+    # A calendar shows this month and leads to the next, whether or not anyone's there.
+    is_calendar = bool(months) and not _CALENDAR.sub("", line)
+    for match in months:
         month = dt.date(int(match["year"]), _number(match["month"]), 1)
-        if (month.year, month.month) != (today.year, today.month):
+        apart = abs((month.year - today.year) * 12 + month.month - today.month)
+        if apart > is_calendar:
             yield month, match.group(), f"{month:%Y-%m}"
-    if not found and len(line.split()) > 1:
+    if not months and len(line.split()) > 1:
         for match in _YEAR.finditer(line):
             yield dt.date(int(match[1]), 1, 1), match[1], match[1]
 
@@ -266,19 +220,36 @@ def _number(month: str) -> int:
     return [name[:3] for name in _MONTHS.split()].index(month[:3].capitalize()) + 1
 
 
+_SENTENCE = re.compile(r"[^.!?]+(?:[.!?](?!\s)[^.!?]*)*")
+_THE_GROUP = re.compile(
+    r"\b(we|our|this (site|website)|(the|this) (association|chapter|club|corporation|foundation"
+    r"|fund|group|league|nonprofit|organi[sz]ation|society))\b",
+    re.IGNORECASE,
+)
 _CLOSED = re.compile(
-    r"\b(has|have|is|are|was|were) (now |officially |permanently |sadly )*"
-    r"(closed (its|our) doors|dissolved|disbanded|permanently closed|no longer active)"
-    r"|\bceased operations\b|\bpermanently closed\b",
+    r"\bclos(ed|ing) (for good|permanently|(its|our|their) doors)\b|\bpermanently closed\b"
+    r"|\bceased (all )?operations?\b"
+    r"|\b(has|have|had|is|are|was|were)( \w+ly| now| since)?( been)?( \w+ly)?"
+    r" (dissolved|disbanded)\b"
+    r"|\bno longer (active|operating|in operation|in existence|exists?)\b",
     re.IGNORECASE,
 )
 
 
-def says_it_closed(site: Site) -> Quote | None:
+def says_it_closed(target: Target, site: Site) -> Quote | None:
+    """Where the site says that the group itself has closed, not a school or theater long ago."""
     for page in site.pages:
         for line in page.lines:
-            if match := _CLOSED.search(line):
-                return Quote(page.url, _shorten(line, match.group()))
+            if not _CLOSED.search(line):
+                continue
+            for sentence in _SENTENCE.findall(line):
+                if not (match := _CLOSED.search(sentence)):
+                    continue
+                who = sentence[max(0, match.start() - 80) : match.start()]
+                is_theirs = _THE_GROUP.search(who) or names.find(target.name, who)
+                years = [int(year) for year in re.findall(r"\b(?:1[89]|20)\d\d\b", sentence)]
+                if is_theirs and (not years or max(years) >= target.last_filed.year):
+                    return Quote(page.url, _shorten(line, match.group()))
     return None
 
 
@@ -301,13 +272,31 @@ _FREE = (
 _NOT_THEIRS = re.compile(
     r"(no-?reply|do-?not-?reply|postmaster|abuse|privacy)@.*"
     r"|(your\.?(name|email)|user(name)?|someone|john\.?doe)@.*"
+    r"|www\..*"  # Somebody mixed up an address and a website.
     r"|.{1,5}@gmail\.com"  # Gmail has no addresses this short.
 )
 _NO_THANKS = re.compile(
-    r"\bno (unsolicited|solicit)|unsolicited (e-?mail|messages) (is|are) not"
-    r"|harvest\w* (of )?e-?mail"
-    r"|(not|never) (give|sell)[^.]{0,80}(initiating|enabling others)",
+    r"\bunsolicited\b[^.]{0,40}\b(e-?mail|mail|messag|offer|advert|solicit|communicat|contact)"
+    r"|\bno ([\w/-]+,? ){0,4}solicit(ing|ors?|ations?)\b"
+    r"|\bnot be used for ([\w/-]+,? ){0,4}(solicit|advert|market)"
+    r"|\b(address(es)?|e-?mails?) [^.]{0,20}\bnot be used for commercial\b"
+    r"|\bno ([\w/-]+,? ){0,3}(bulk|commercial|junk|marketing|promotional|sales) (e-?mail|messag)"
+    r"|\b(e-?mails?|messages?) (that|which) (is|are) unsolicited\b"
+    r"|(\bnot|n['\u2019]t|\bnever) (accept|allow|permit|want|welcome) ([\w/-]+,? ){0,4}solicit"
+    # Not "during events". That's a rule for the members.
+    r"|\bsolicit(ing|ations?)( of any kind| (by|via) [\w-]+)? (is|are|will be) (strictly )?"
+    r"(prohibited|forbidden|unwelcome|ignored|deleted|not (accepted|allowed|permitted|welcome))\b"
+    r"|\bnot (solicit|spam) (us|me)\b|\bno spam,? please\b|\bplease,? no spam\b"
+    r"|(\bplease do not send|\bnot send us) (\w+ )?(bulk|commercial|marketing|promotional|junk)\b"
+    r"|\bharvest(ing|ed)? (of )?(e-?mail|address)|\baddresses\b[^.]{0,60}\bharvested\b"
+    r"|\baddresses from (this|our) (web ?)?(site|page)\b"
+    # The notice that US law gives a website to say so: 15 U.S.C. 7704(b)(1)(A).
+    r"|\botherwise transfer addresses\b|\benabling others to initiate\b",
     re.IGNORECASE,
+)
+_NOT_A_ROLE = re.compile(
+    r"(key|skate|snow|surf|bill|card|wake|dash|clip|paddle|star|over|white|black|chalk)board"
+    r"|wheelchair|armchair|director(y|ies)"
 )
 
 
@@ -319,36 +308,38 @@ class Contact(NamedTuple):
     quote: Quote
 
 
-def best_contact(site: Site) -> Contact | None:
+def best_contact(site: Site, is_surely_theirs: bool) -> Contact | None:
     """The way in that's likeliest to reach whoever runs the group today.
 
     An email address counts only at the site's own name or at a mail provider. Others tend to belong
-    to a web designer, a partner or a parent organization. A site that says it doesn't want email
+    to a web designer, a partner or a parent organization. On one page of a school's or town's site,
+    its own name isn't the group's, and neither is its form. And whoever says they don't want email
     from strangers gets none.
     """
     if any(_NO_THANKS.search(line) for page in site.pages for line in page.lines):
         return None
-    own = site_name(site.pages[0].url)
+    own = host_of(site.pages[0].url)
     ranked = []
     for order, page in enumerate(site.pages):
         for address in page.addresses:
             user, _, host = address.partition("@")
-            is_own = _is_same_name(site_name(host), own)
+            is_own = site.is_whole and _is_same_name(host, own)
             if _NOT_THEIRS.fullmatch(address) or not (is_own or host in _FREE):
                 continue
-            role = next((who for word, who in _ROLES.items() if word in user), "")
+            title = _NOT_A_ROLE.sub("", user)
+            role = next((who for word, who in _ROLES.items() if word in title), "")
             general = _GENERAL.fullmatch(re.sub(r"[^a-z]", "", user)) is not None
             rank = (not role, not is_own, not general, order)
             ranked.append((rank, page, address, role, is_own, general))
     if ranked:
         _, page, address, role, is_own, general = min(ranked, key=lambda entry: entry[0])
         reaches = role or ("whoever reads the group's mail" if general else "someone at the group")
-        confidence = "high" if is_own or role else "medium"
+        confidence = "high" if is_surely_theirs and (is_own or role) else "medium"
         return Contact(
             "email", address, reaches, confidence, Quote(page.url, _line_with(page, address))
         )
     for page in site.pages:
-        if page.takes_messages and page.url.startswith("https://"):
+        if site.is_whole and page.takes_messages and page.url.startswith("https://"):
             words = page.title or next(iter(page.lines), "")
             return Contact(
                 "web form",
@@ -360,9 +351,12 @@ def best_contact(site: Site) -> Contact | None:
     return None
 
 
-def _is_same_name(one: str, other: str) -> bool:
-    """Whether two hosts differ only in their ending, such as club.org and club.com."""
-    return one.split(".")[0] == other.split(".")[0]
+def _is_same_name(host: str, own: str) -> bool:
+    """Whether an address's host and the site's differ at most in the ending, as in "club.com" and
+    "club.org". If it's the site's own, only cut short, no mail can get there."""
+    is_short = host.count(".") == own.count(".") == 1
+    is_cut_off = host != own and own.startswith(host)
+    return host == own or (is_short and not is_cut_off and host.split(".")[0] == own.split(".")[0])
 
 
 def _line_with(page: Page, address: str) -> str:
@@ -379,17 +373,20 @@ def _line_with(page: Page, address: str) -> str:
 def examine(target: Target, site: Site, today: dt.date) -> dict[str, Any]:
     """What a site says about a group, in the same format as Claude's research."""
     named = names_the_group(target, site)
-    place = shows_the_place(target, site, named[1] if named else "")
+    place, is_precise = shows_the_place(target, site, named[1] if named else "") or (None, False)
     elsewhere = None if place else shows_another_place(site)
-    closed, alive = says_it_closed(site), sign_of_life(site, today)
-    contact = best_contact(site) if named else None
+    not_theirs = is_someone_elses(site)
+    closed, alive = says_it_closed(target, site), sign_of_life(site, today)
+    contact = best_contact(site, is_precise) if named else None
+    is_doubtful = elsewhere or not_theirs
     return {
         "name": _as_written(named[1]) if named else None,
-        "same_group": "no page found" if not named else "unsure" if elsewhere else "yes",
+        "same_group": "no page found" if not named else "unsure" if is_doubtful else "yes",
         "same_group_evidence": [
             *_claims("The website the group gave the IRS shows its name", named and named[0]),
             *_claims("It also shows where the group is", place if named else None),
-            *_claims("But the only place it mentions is in another state", named and elsewhere),
+            *_claims(_ELSEWHERE, named and elsewhere),
+            *_claims(_SOMEONE_ELSES, named and not_theirs),
         ],
         "activity": "closed" if closed else "active" if alive else "unknown",
         "activity_evidence": _claims("It says it has closed", closed)
@@ -409,8 +406,18 @@ def examine(target: Target, site: Site, today: dt.date) -> dict[str, Any]:
         if contact
         else None,
         "summary": "Read by plain code on the website the group gave the IRS."
-        + ("" if place or elsewhere else " The site doesn't say where the group is."),
+        + ("" if site.is_whole else " It's only a page of a bigger site.")
+        + ("" if place or elsewhere else " The site doesn't say where the group is.")
+        + (
+            " Apart from the group's name, the site shows neither its town nor its tax ID."
+            if place and not is_precise
+            else ""
+        ),
     }
+
+
+_ELSEWHERE = "But the only place it mentions is in another state"
+_SOMEONE_ELSES = "But it says that it isn't the group's"
 
 
 def _as_written(spelled: str) -> str | None:
@@ -435,7 +442,11 @@ def outcome(answer: dict[str, Any]) -> str:
     if answer["activity"] == "closed":
         return "the site says the group has closed"
     if answer["same_group"] == "unsure":
-        return "the site only mentions places in other states"
+        reason = answer["same_group_evidence"][-1]["claim"]
+        return {
+            _ELSEWHERE: "the site only mentions places in other states",
+            _SOMEONE_ELSES: "someone else runs the site now",
+        }[reason]
     if answer["activity"] == "unknown":
         return "nothing on the site is dated in the last two years"
     if answer["contact"] is None:
@@ -451,18 +462,43 @@ def checks(answer: dict[str, Any]) -> dict[str, Any]:
     return {"claims": [found] * (count + bool(contact)), "contact": found if contact else None}
 
 
-def worth_reading(targets: Iterable[Target]) -> list[Target]:
-    """Groups with a site of their own. One that several groups gave belongs to none of them."""
-    by_site: dict[str, list[Target]] = {}
-    for target in targets:
-        if target.website and not is_walled(target.website):
-            by_site.setdefault(messages.same_address(target.website), []).append(target)
-    return [sharing[0] for sharing in by_site.values() if len(sharing) == 1]
+def worth_reading(targets: Iterable[Target], givers: Mapping[str, int]) -> list[Target]:
+    """Groups with a site of their own.
+
+    `givers` says how many groups gave the IRS each site, whether or not they're at risk. One that
+    several gave belongs to none of them.
+    """
+    return [
+        target
+        for target in targets
+        if target.website
+        and not is_walled(target.website)
+        and givers[visit.same_site(target.website)] <= 1
+    ]
+
+
+# Reading them all
+
+
+class OfflineError(Exception):
+    """It isn't the websites that don't open. It's us."""
+
+
+_SUSPICIOUSLY_MANY = 20
+"""When this many sites in a row don't open, we check whether we're online at all."""
+
+
+def is_online() -> bool:
+    try:
+        pages.download("https://www.irs.gov/robots.txt")
+    except PageError as error:
+        return error.status is not None
+    return True
 
 
 def run(
     store: Store,
-    targets: Sequence[Target],
+    targets: Sequence[tuple[int, Target]],
     today: dt.date,
     workers: int = 24,
     say: Callable[[str], None] = print,
@@ -470,42 +506,90 @@ def run(
 ) -> None:
     """Read each group's website, and save what came of it at once.
 
-    Each site is read once, so a run that was stopped goes on where it left off.
+    Each comes with its place in the random order that results are kept in. A site is read once, so
+    a run that was stopped goes on where it left off. Sites on one host are read one after another.
     """
-    before = len(store.sites())
-    pool = ThreadPoolExecutor(workers)
-    try:
-        running = {
-            pool.submit(_look, target, today, read): (position, target)
-            for position, target in enumerate(targets, before + 1)
-        }
-        found = 0
-        for count, future in enumerate(as_completed(running), 1):
-            position, target = running[future]
-            if future.exception():  # One broken site mustn't keep the others from being read.
-                store.save_site(target, position, "the site can't be read")
-                continue
-            how, answer = future.result()
-            if answer and how == CONTACT:
-                store.save_site(target, position, how, answer, checks(answer))
-                found += 1
-            else:
-                store.save_site(target, position, how)
+    by_host: dict[str, list[tuple[int, Target]]] = {}
+    for place, target in targets:
+        by_host.setdefault(host_of(target.website), []).append((place, target))
+    done: queue.SimpleQueue[_Outcome] = queue.SimpleQueue()
+    stop = threading.Event()
+
+    def look_at_all(group: Sequence[tuple[int, Target]]) -> None:
+        how, answer = "", None
+        for place, target in group:
+            if stop.is_set():
+                return
+            if how != visit.TOO_BUSY:  # Then it's too busy for its other sites as well.
+                time.sleep(visit.PAUSE if how else 0)
+                how, answer = _look(target, today, read)
+            done.put(_Outcome(place, target, how, answer))
+
+    count = found = 0
+
+    def save(outcomes: Iterable[_Outcome]) -> None:
+        nonlocal count, found
+        for place, target, how, answer in outcomes:
+            store.save_site(target, place, how, answer, checks(answer) if answer else None)
+            count, found = count + 1, found + (answer is not None)
             if count % 100 == 0 or count == len(targets):
-                say(f"{count:,} of {len(targets):,} sites read. {found} contacts to check.")
+                say(f"{count:,} of {len(targets):,} sites read. Contacts to check: {found}")
+
+    pool = ThreadPoolExecutor(workers)
+    unsaved: list[_Outcome] = []
+    try:
+        for group in by_host.values():
+            pool.submit(look_at_all, group)
+        for left in reversed(range(len(targets))):
+            unsaved.append(done.get())
+            if unsaved[-1].how in _MAYBE_US:
+                if left and len(unsaved) < _SUSPICIOUSLY_MANY:
+                    continue  # We'll know when another one opens.
+                if not is_online():
+                    raise OfflineError("this computer seems to be offline. Run it again later")
+            save(unsaved)
+            unsaved.clear()
+    except KeyboardInterrupt:
+        say("Stopping, once the sites that are being read right now are done.")
+        stop.set()
+        pool.shutdown()
+        # If a site doesn't open just now, that may be why someone wants to stop.
+        late = [*unsaved, *(done.get() for _ in range(done.qsize()))]
+        save(outcome for outcome in late if outcome.how not in _MAYBE_US)
+        raise
     finally:
-        pool.shutdown(cancel_futures=True)
+        stop.set()
+        pool.shutdown()
+
+
+class _Outcome(NamedTuple):
+    place: int
+    target: Target
+    how: str
+    answer: dict[str, Any] | None
 
 
 def _look(
     target: Target, today: dt.date, read: Callable[[str], Site]
 ) -> tuple[str, dict[str, Any] | None]:
+    """How a site turned out, and the answer if it gave a contact to check."""
     try:
         site = read(target.website)
+        answer = examine(target, site, today)
     except SiteError as error:
         return str(error), None
-    answer = examine(target, site, today)
-    return outcome(answer), answer
+    except Exception:  # One broken site mustn't keep all the others from being read.
+        return UNREADABLE, None
+    if (how := outcome(answer)) == CONTACT:
+        return how, answer
+    return site.missed or how, None  # What's missing may be on the part we couldn't read.
+
+
+UNREADABLE = "the site can't be read"
+WORTH_ANOTHER_TRY = (visit.NOT_OPEN, visit.HALF_OPEN, visit.TOO_BUSY, UNREADABLE)
+"""Reasons that may not last. A site that turns programs away has given its answer."""
+_MAYBE_US = (visit.NOT_OPEN, visit.HALF_OPEN)
+"""Reasons that our own connection may be to blame for."""
 
 
 def totals_to_markdown(store: Store) -> str:

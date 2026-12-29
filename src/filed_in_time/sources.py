@@ -1,6 +1,6 @@
-"""Download the IRS files and keep a dated copy of each.
+"""Download public files and keep a dated copy of each.
 
-Every copy sits in a folder named for the day the IRS published it, such as
+Every copy sits in a folder named for the day it was published, such as
 data/irs/epostcards/2026-12-24/. That date is the "as of" date for anything worked out from it.
 """
 
@@ -31,6 +31,7 @@ class Source(NamedTuple):
 
     name: str
     url: str
+    folder: str = "irs"
 
     @property
     def filename(self) -> str:
@@ -42,6 +43,11 @@ class CachedFile(NamedTuple):
 
     path: Path
     published: dt.date
+
+    @property
+    def checked(self) -> dt.datetime:
+        """When we last made sure there's no newer one. Some publishers rarely change theirs."""
+        return dt.datetime.fromtimestamp(self.path.stat().st_mtime, dt.UTC)
 
 
 EPOSTCARDS = Source("epostcards", "https://apps.irs.gov/pub/epostcard/data-download-epostcard.zip")
@@ -61,7 +67,26 @@ def archived_list(month: Month) -> Source:
 
 
 ACTIVE_LIST_JANUARY_2026 = archived_list(Month(2026, 1))
-ALL = (EPOSTCARDS, REVOCATIONS, *ACTIVE_LIST, ACTIVE_LIST_JANUARY_2026)
+IRS = (EPOSTCARDS, REVOCATIONS, *ACTIVE_LIST, ACTIVE_LIST_JANUARY_2026)
+
+# Who a public authority has acted against. screening.py reads these.
+BARRED_IN_CALIFORNIA = Source(
+    "california-may-not-operate",
+    "https://oag.ca.gov/sites/all/files/agweb/pdfs/charities/reports/charities-may-not-operate.csv",
+    "lists",
+)
+REVOKED_IN_CALIFORNIA = Source(
+    "california-exemptions-revoked",
+    "https://www.ftb.ca.gov/file/business/types/charities-nonprofits/Revoked-list-combined.csv",
+    "lists",
+)
+SANCTIONED = Source(
+    "treasury-sanctions", "https://www.treasury.gov/ofac/downloads/sdn.csv", "lists"
+)
+SANCTIONED_ALIASES = Source(
+    "treasury-sanctions-aliases", "https://www.treasury.gov/ofac/downloads/alt.csv", "lists"
+)
+LISTS = (BARRED_IN_CALIFORNIA, REVOKED_IN_CALIFORNIA, SANCTIONED, SANCTIONED_ALIASES)
 
 
 class DownloadError(Exception):
@@ -88,10 +113,22 @@ def fetch(source: Source, data_dir: Path) -> tuple[CachedFile, bool]:
 def _fetch_once(source: Source, data_dir: Path) -> tuple[CachedFile, bool]:
     request = urllib.request.Request(source.url, headers={"User-Agent": _USER_AGENT})  # noqa: S310
     with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
-        published = parsedate_to_datetime(response.headers["Last-Modified"]).date()
-        path = _folder(source, data_dir) / published.isoformat() / source.filename
-        cached = CachedFile(path, published)
-        if path.exists():
+        try:
+            modified = parsedate_to_datetime(response.headers["Last-Modified"])
+        except ValueError as error:
+            raise DownloadError("the server doesn't say when it was published") from error
+        before = _newest(source, data_dir)
+        if before and modified.date() < before.published:
+            # Usually a server that's behind the others. But a file can also be taken back.
+            raise DownloadError(
+                f"there's an older version on the web now, from {modified.date()}. If "
+                f"{before.path} was taken back, delete it"
+            )
+        path = _folder(source, data_dir) / modified.date().isoformat() / source.filename
+        cached = CachedFile(path, modified.date())
+        # It can change twice in a day, so our copy also has to be newer than the last change.
+        if path.exists() and cached.checked >= modified:
+            path.touch()
             return cached, False
 
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -99,9 +136,14 @@ def _fetch_once(source: Source, data_dir: Path) -> tuple[CachedFile, bool]:
         with partial.open("wb") as file:
             while chunk := response.read(_CHUNK):
                 file.write(chunk)
-        expected = response.headers["Content-Length"]
-        if expected is not None and partial.stat().st_size != int(expected):
-            raise DownloadError(f"got {partial.stat().st_size:,} of {int(expected):,} bytes")
+        size, expected = partial.stat().st_size, response.headers["Content-Length"]
+        if expected is not None and size != int(expected):
+            raise DownloadError(f"got {size:,} of {int(expected):,} bytes")
+        # Half a list would clear everyone on the other half.
+        if before and size < before.path.stat().st_size / 2:
+            raise DownloadError(
+                f"it's less than half as big as {before.path}. If that's right, delete the old one"
+            )
         # Only a complete file ever gets the final name, so its presence means it's whole.
         partial.rename(path)
         return cached, True
@@ -123,11 +165,16 @@ def stream(source: Source) -> Iterator[Iterable[str]]:
 
 def latest(source: Source, data_dir: Path) -> CachedFile:
     """The newest copy already on disk."""
-    copies = sorted(_folder(source, data_dir).glob(f"????-??-??/{source.filename}"))
-    if not copies:
-        raise MissingFileError(f"{source.name} isn't downloaded yet. Run: filed-in-time fetch")
-    return CachedFile(copies[-1], dt.date.fromisoformat(copies[-1].parent.name))
+    if copy := _newest(source, data_dir):
+        return copy
+    raise MissingFileError(f"{source.name} isn't downloaded yet. Run: filed-in-time fetch")
+
+
+def _newest(source: Source, data_dir: Path) -> CachedFile | None:
+    paths = _folder(source, data_dir).glob(f"????-??-??/{source.filename}")
+    copies = (CachedFile(path, dt.date.fromisoformat(path.parent.name)) for path in paths)
+    return max(copies, key=lambda copy: copy.published, default=None)
 
 
 def _folder(source: Source, data_dir: Path) -> Path:
-    return data_dir / "irs" / source.name
+    return data_dir / source.folder / source.name

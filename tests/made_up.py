@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import os
 import zipfile
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -45,6 +46,10 @@ def chapter(number: int, parent: str = "0042", **changes: object) -> Group:
     return group(number, **(values | changes))
 
 
+def head_office(number: int, parent: str = "0042", **changes: object) -> Group:
+    return chapter(number, parent, **({"chapter": "", "affiliation": "6"} | changes))
+
+
 def write_irs_files(
     data_dir: Path,
     *,
@@ -53,8 +58,14 @@ def write_irs_files(
     then: Sequence[Group] = (),
     lost: Iterable[int] = (),
     published: tuple[str, str] = ("2026-12-07", "2026-12-24"),
+    barred: dict[int, str] | None = None,
 ) -> Path:
-    """Write today's list, the e-Postcards, last January's list and the revocations."""
+    """Write today's list, the e-Postcards, last January's list and the revocations.
+
+    `barred` gives the status of some groups with California's Attorney General. The other lists of
+    who's left out hold only organizations that don't exist.
+    """
+    write_lists(data_dir, barred or {}, checked=published[1])
     write_list(data_dir, sources.ACTIVE_LIST[0], published[0], now)
     for region in sources.ACTIVE_LIST[1:]:
         write_list(data_dir, region, published[0], ())
@@ -72,6 +83,66 @@ def write_irs_files(
         ["|".join([f"{n:09d}", *[""] * 8, "15-MAY-2026", "", ""]) for n in lost],
     )
     return data_dir
+
+
+def write_lists(
+    data_dir: Path,
+    barred: dict[int, str],
+    revoked: Sequence[tuple[str, str]] = (),
+    sanctioned: Sequence[str] = (),
+    aliases: Sequence[str] = (),
+    published: str = "2026-12-16",
+    checked: str = "",
+    barred_by_name: Sequence[tuple[str, str, str, str]] = (),
+) -> None:
+    """Write the lists of groups that a public authority has acted against.
+
+    `checked` is the day we last looked for newer ones. If blank, it's the day they're from.
+    `barred_by_name` has entries without a tax ID: the name, city, state and status.
+    """
+    order = "Cease and Desist Order"
+
+    def entry(status: str, ein: str, *name_and_place: str) -> Sequence[str]:
+        both = (order, "") if status == order else ("Listed", status)
+        return (*both, "CT0000001", ein, *name_and_place)
+
+    rows: dict[Source, list[Sequence[str]]] = {
+        sources.BARRED_IN_CALIFORNIA: [
+            ("Entity Status", "Registration Status", "Registration Number", "FEIN", "Entity Name",
+             "City", "State"),
+            entry("Suspended", "", "", "", ""),
+            entry("Suspended", "00-0999999", "MADE UP SUSPENDED CLUB", "FRESNO", "CA"),
+            *(
+                entry(status, f"{f'{number:09d}'[:2]}-{f'{number:09d}'[2:]}", "ANY", "FRESNO", "CA")
+                for number, status in barred.items()
+            ),
+            *(entry(status, "", *who) for *who, status in barred_by_name),
+        ],
+        sources.REVOKED_IN_CALIFORNIA: [
+            ("ENTITY ID", "ENTITY NAME", "CITY", "REVOCATION STATUS DATE"),
+            ("8000000", "MADE UP REVOKED CLUB", f"{'FRESNO':<20}", "05/16/2024"),
+            *(("8000001", name, f"{city[:20]:<20}", "05/16/2024") for name, city in revoked),
+        ],
+        sources.SANCTIONED: [
+            *((str(n), name, "-0- ", "SDGT", *["-0- "] * 8) for n, name in enumerate(sanctioned)),
+            ("900", "MADE UP TRADING CO", "-0- ", "SDGT", *["-0- "] * 8),
+            ("901", "PERSON, Made Up", "individual", "SDGT", *["-0- "] * 8),
+            ("\x1a",),
+        ],
+        sources.SANCTIONED_ALIASES: [
+            *(("900", str(n), "aka", name, "-0- ") for n, name in enumerate(aliases)),
+            ("901", "99", "aka", "MADE UP PERSONS CLUB", "-0- "),
+            ("\x1a",),
+        ],
+    }  # fmt: skip
+    for source, content in rows.items():
+        path = data_dir / source.folder / source.name / published / source.filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        starts_with_a_mark = source.folder == "lists" and "california" in source.name
+        with path.open("w", encoding="utf-8-sig" if starts_with_a_mark else "utf-8") as file:
+            csv.writer(file).writerows(content)
+        noon = dt.datetime.fromisoformat(f"{checked or published}T12:00:00+00:00").timestamp()
+        os.utime(path, (noon, noon))
 
 
 def epostcard(ein: str = "000000001", end: Month = DECEMBER_2023, **changes: str) -> str:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,7 +31,8 @@ class Website:
                     self.send_error(website.failures.pop(0))
                     return
                 self.send_response(200)
-                self.send_header("Last-Modified", website.modified)
+                if website.modified:
+                    self.send_header("Last-Modified", website.modified)
                 self.send_header("Content-Length", str(len(website.body) + website.missing_bytes))
                 self.end_headers()
                 self.wfile.write(website.body)
@@ -72,6 +74,68 @@ def test_downloads_only_when_the_file_has_changed(website: Website, tmp_path: Pa
     assert sources.latest(website.source, tmp_path) == cached
     first = tmp_path / "irs" / "list" / "2026-12-24" / "list.csv"
     assert first.read_bytes() == b"first version", "older copies are kept"
+    os.utime(first, (4e9, 4e9))
+    assert sources.latest(website.source, tmp_path) == cached, "a copied folder has any times"
+
+
+def test_knows_when_it_last_looked_for_a_newer_copy(website: Website, tmp_path: Path) -> None:
+    """Some lists change only once in a while, so the date of a copy doesn't say if it's current."""
+    cached, _ = sources.fetch(website.source, tmp_path)
+    then = dt.datetime(2027, 1, 24, tzinfo=dt.UTC)
+    os.utime(cached.path, (then.timestamp(), then.timestamp()))
+    assert sources.latest(website.source, tmp_path).checked == then
+    assert not sources.fetch(website.source, tmp_path)[1]
+    since = dt.datetime.now(dt.UTC) - sources.latest(website.source, tmp_path).checked
+    assert abs(since) < dt.timedelta(minutes=1)
+
+
+def test_a_file_can_change_twice_in_a_day(website: Website, tmp_path: Path) -> None:
+    cached, _ = sources.fetch(website.source, tmp_path)
+    noon = dt.datetime(2026, 12, 24, 12, tzinfo=dt.UTC).timestamp()
+    os.utime(cached.path, (noon, noon))
+    website.body, website.modified = b"second version", "Thu, 24 Dec 2026 15:00:00 GMT"
+    again, downloaded = sources.fetch(website.source, tmp_path)
+    assert (again.path, downloaded) == (cached.path, True)
+    assert again.path.read_bytes() == b"second version"
+
+
+def test_says_so_if_the_web_has_an_older_version_than_we_do(
+    website: Website, tmp_path: Path
+) -> None:
+    """One server may be behind the others, or the publisher has taken a file back."""
+    newer, _ = sources.fetch(website.source, tmp_path)
+    noon = dt.datetime(2026, 12, 24, 12, tzinfo=dt.UTC)
+    os.utime(newer.path, (noon.timestamp(), noon.timestamp()))
+    website.body, website.modified = b"older version", "Wed, 23 Dec 2026 10:00:00 GMT"
+    with pytest.raises(sources.DownloadError, match=r"older version .* 2026-12-23.*delete it"):
+        sources.fetch(website.source, tmp_path)
+    assert sources.latest(website.source, tmp_path) == newer
+    assert newer.checked == noon, "so nothing goes out for long if this stays that way"
+    newer.path.unlink()
+    assert sources.fetch(website.source, tmp_path)[0].path.read_bytes() == b"older version"
+
+
+@pytest.mark.parametrize("modified", ["", "yesterday"])
+def test_a_file_without_a_date_is_not_kept(website: Website, tmp_path: Path, modified: str) -> None:
+    """Every message says how old its data is, so somebody has to know."""
+    website.modified = modified
+    with pytest.raises(sources.DownloadError, match="doesn't say when it was published"):
+        sources.fetch(website.source, tmp_path)
+
+
+@pytest.mark.parametrize("day", ["Thu, 24 Dec 2099", "Fri, 25 Dec 2026"])
+def test_half_a_file_does_not_replace_a_whole_one(
+    website: Website, tmp_path: Path, day: str
+) -> None:
+    website.body = b"0123456789"
+    cached, _ = sources.fetch(website.source, tmp_path)
+    website.body, website.modified = b"0123", f"{day} 15:00:00 GMT"
+    with pytest.raises(sources.DownloadError, match=r"less than half as big as .*2026-12-24"):
+        sources.fetch(website.source, tmp_path)
+    assert sources.latest(website.source, tmp_path) == cached
+    assert cached.path.read_bytes() == b"0123456789"
+    website.body = b"01234"
+    assert sources.fetch(website.source, tmp_path)[1]
 
 
 def test_a_download_that_breaks_off_is_not_mistaken_for_a_whole_file(
@@ -119,5 +183,6 @@ def test_a_stream_that_cannot_open_says_why(website: Website) -> None:
 
 
 def test_every_real_source_uses_https() -> None:
-    assert all(source.url.startswith("https://") for source in sources.ALL)
-    assert len({source.name for source in sources.ALL}) == len(sources.ALL)
+    everything = (*sources.IRS, *sources.LISTS)
+    assert all(source.url.startswith("https://") for source in everything)
+    assert len({source.name for source in everything}) == len(everything)

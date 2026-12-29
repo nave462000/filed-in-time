@@ -56,7 +56,20 @@ message, until you've confirmed its contact there. For each one:
 1. Open the sources. In most browsers, each opens at the quote and marks it.
 2. Say whether they show the same group, and whether the contact would reach someone who runs it
    today. "Unsure" is a fine answer, and it leaves the group out.
-3. Save. The next one comes up by itself.
+3. If you'd rather not write to them at all, tick the box for that. A link there searches the web for
+   news of charges or lawsuits. [Public lists](screening.md) have been checked already, and the page
+   says so if the group is on one.
+4. Save. The next one comes up by itself.
+
+A few in a hundred are wrong, so do look. Most come from sites that aren't the group's any more, and
+these are the usual traps:
+
+- **Somebody else has the old address now.** They may even keep the name, and fill the site with
+  articles about its topic.
+- **It's a namesake**, in another country for example. The result says so when a site doesn't show the
+  group's town.
+- **The recent date is an ad.** Some abandoned sites have been broken into, and look updated because
+  they advertise casinos.
 
 ## Keeping it private
 

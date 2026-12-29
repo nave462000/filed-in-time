@@ -23,7 +23,7 @@ from test_store import DRAFT, bounce_back
 
 from filed_in_time import answers, messages, review, review_pages
 from filed_in_time.messages import UNKNOWN_SENDER
-from filed_in_time.store import Draft, Evidence, Kind, Sent, open_store
+from filed_in_time.store import Draft, Evidence, HandCheck, Kind, Sent, open_store
 
 
 class Reply(NamedTuple):
@@ -58,6 +58,8 @@ class Browser:
         response = connection.getresponse()
         reply = Reply(response.status, response.read().decode(), response.headers)
         connection.close()
+        shown = re.search(r"&lt;/?(a|br|d[dt]|div|h\d|li|p|span|t[dr])\b", reply.text)
+        assert not shown, "a page shows its own code"
         return reply
 
 
@@ -239,6 +241,56 @@ def test_checking_research_by_hand(browser: Browser, data: Path) -> None:
     assert (check.same_group, check.usable, check.note) == ("yes", "no", "Old address")
 
 
+def test_a_group_can_be_left_out_by_hand(data: Path, browser: Browser) -> None:
+    where = f"/research/{TARGET.ein}"
+    with open_store(data) as store:
+        store.save_sample([TARGET])
+        store.save_finding(TARGET, ANSWER, FOUND.page_checks)
+    text = html.unescape(browser.get(where).text)
+    search = "https://duckduckgo.com/?q=%22Example+Garden+Club%22+Oakland+CA+%28lawsuit+OR+charged"
+    assert f'href="{search}' in text
+    browser.submit(where, where, same_group="yes", usable="yes", left_out="yes")
+    assert "Left out" in browser.get("/research").text
+    assert 'name="left_out" value="yes" checked' in browser.get(where).text
+    with open_store(data) as store:
+        assert not store.holds_up(TARGET.ein)
+        assert not store.findings()[0].holds_up
+    browser.submit(where, where, same_group="yes", usable="yes")
+    with open_store(data) as store:
+        assert store.holds_up(TARGET.ein), "the owner can change their mind"
+
+
+def test_a_group_that_an_authority_has_acted_against_is_left_out(
+    data: Path, browser: Browser
+) -> None:
+    """Even if its contact was confirmed before."""
+    groups = [TARGET._replace(ein=f"00000000{n}") for n in range(1, 4)]
+    with open_store(data) as store:
+        for position, group in enumerate(groups):
+            store.save_site(group, position, "a contact to check", ANSWER, FOUND.page_checks)
+        store.save_hand_check(groups[0].ein, HandCheck("yes", "yes", "", TODAY))
+        store.save_screening({"group:000000001": "it was <stopped>", "group:000000002": "x"}, TODAY)
+    listed = browser.get("/research").text
+    assert listed.count("Left out") == 2
+    assert "1 of 3 checked by hand. 0 of those contacts hold up" in listed
+    assert 'href="/research/000000003">Check the next one</a>' in listed, "nobody has to check them"
+    assert "left out, because it was &lt;stopped&gt;." in browser.get("/research/000000001").text
+    assert "left out, because" not in browser.get("/research/000000003").text
+
+
+def test_says_when_a_contact_belongs_to_several_groups(data: Path, browser: Browser) -> None:
+    """They'd get a message about each of them."""
+    capitals = {**ANSWER, "contact": {**ANSWER["contact"], "value": "Hello@Garden.example"}}
+    other = {**ANSWER, "contact": {**ANSWER["contact"], "value": "pat@garden.example"}}
+    with open_store(data) as store:
+        for n, answer in enumerate((ANSWER, capitals, other), 1):
+            group = TARGET._replace(ein=f"00000000{n}", name=f"CLUB {n}")
+            store.save_site(group, n, "a contact to check", answer, FOUND.page_checks)
+    assert "Also the contact for Club 2." in browser.get("/research/000000001").text
+    assert "Also the contact for Club 1." in browser.get("/research/000000002").text
+    assert "Also the contact for" not in browser.get("/research/000000003").text
+
+
 def test_goes_from_one_contact_to_the_next(data: Path, browser: Browser) -> None:
     """With hundreds of them to check, going back to the list each time would add up."""
     groups = [TARGET._replace(ein=f"00000000{n}") for n in range(1, 5)]
@@ -291,6 +343,7 @@ def ready(data: Path, browser: Browser, **changes: object) -> None:
     with open_store(data) as store:
         store.save([draft])
         store.save_standings({ONE.ein: STILL})
+        store.save_screening({draft.organization_key: ""}, NEWEST)
     browser.submit(PAGE, f"{PAGE}/approve")
 
 
