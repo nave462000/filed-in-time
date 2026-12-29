@@ -228,6 +228,15 @@ def test_someone_who_rang_has_no_address_and_blocks_no_one_else(store: Store) ->
     assert store.why_never("", "b@x.example") == ""
 
 
+def test_a_failed_delivery_covers_only_the_address_it_names(store: Store) -> None:
+    store.start_send(DRAFT, "<1@x>")
+    store.start_send(DRAFT._replace(key="answer:parent:0042:1", address="robin@x.example"), "<2@x>")
+    bounce_back(store, DRAFT.key, "robin@x.example")
+    assert store.why_never("", "robin@x.example") == "mail to it doesn't arrive"
+    assert store.why_never("", DRAFT.address) == ""
+    assert store.why_never("", "") == ""
+
+
 def test_remembers_how_far_each_folder_was_read(store: Store) -> None:
     for folder, numbering, number in (("a", "1", 5), ("a", "1", 3), ("b", "1", 9), ("b", "2", 4)):
         store.has_read("us at x.example", folder, numbering, number)

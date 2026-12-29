@@ -227,13 +227,15 @@ def test_an_email_that_makes_the_server_hang_up_does_not_block_the_rest(
 ) -> None:
     for text in (b"one", b"broken", b"stop"):
         servers.imap.put(text, NOON)
-    servers.imap.hangs_up_at = {2}
+    servers.imap.hangs_up_at = {2: 99}
     assert read() == [b"one", None, b"stop"]
+    servers.imap.hangs_up_at = {2: 1}
+    assert read() == [b"one", b"broken", b"stop"], "it may only have been a bad moment"
 
 
 def test_a_server_that_is_gone_is_not_an_empty_mailbox(servers: MailServers) -> None:
     servers.imap.put(b"one", NOON)
-    servers.imap.hangs_up_at = {1}
+    servers.imap.hangs_up_at = {1: 99}
     emails = mail.read_mailbox(SETTINGS, "secret", SINCE, {})
     servers.imap.close()
     with pytest.raises((mail.READ_ERROR, OSError)):
