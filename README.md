@@ -2,8 +2,8 @@
 
 [![CI](https://github.com/nave462000/filed-in-time/actions/workflows/ci.yml/badge.svg)](https://github.com/nave462000/filed-in-time/actions/workflows/ci.yml)
 
-More than 30,000 small US nonprofits lose their tax-exempt status every year for not filing a
-short, free online form. Some have closed and won't miss it. Others are garden clubs, youth teams
+Every year, roughly 20,000 to 35,000 small US nonprofits lose their tax-exempt status for not filing
+a short, free online form. Some have closed and won't miss it. Others are garden clubs, youth teams
 and alumni chapters that are still going, where the volunteer who used to file has moved on and
 nobody told the next one.
 
