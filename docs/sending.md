@@ -72,6 +72,40 @@ office is refused.
 If the mailbox lists a folder that can't be opened, such as one a colleague shares, the program stops
 and names it. When no email to you can end up there, add `skip_folders = ["Its name"]`.
 
+## Trying it on yourself first
+
+Send yourself one message before anyone else gets one. It shows whether your provider takes these
+settings, and whether a "stop" comes through. This uses a folder of its own, so your real records
+stay as they are:
+
+```bash
+mkdir data/rehearsal && cp data/*.toml data/rehearsal/ && ln -s ../irs data/rehearsal/irs
+```
+
+In `data/rehearsal/parents.toml`, keep one parent and put your own address in it. In
+`data/rehearsal/mail.toml`, set `enabled = true`. Then draft the message, approve it, and send it:
+
+```bash
+filed-in-time --data-dir data/rehearsal parents --draft
+```
+
+```bash
+filed-in-time --data-dir data/rehearsal review
+```
+
+```bash
+filed-in-time --data-dir data/rehearsal send --now
+```
+
+Answer it with "stop". This should say that someone asked you to stop:
+
+```bash
+filed-in-time --data-dir data/rehearsal replies
+```
+
+Afterwards, delete both emails from the mailbox for good, its trash included. Otherwise the real run
+could take your "stop" for theirs.
+
 ## Sending
 
 ```bash
@@ -148,6 +182,6 @@ something no text covers, the draft has a gap in it, and can't be approved until
   through the same mail code that would talk to a provider.
 - Three times, a separate Claude agent was asked to break the rules above. The first found 18 ways,
   the second round 14 and the third 9, rarer each time. Each is fixed and has a test. There may well
-  be more, so the first real messages should be few, and to people who know you.
+  be more, so start with a few messages and look at what happens.
 - It has read a mailbox on a real mail server, [Dovecot](https://dovecot.org). It hasn't been tried
   with a mail provider yet.
