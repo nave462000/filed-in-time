@@ -6,13 +6,15 @@ It lives in the data folder, which git ignores.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from filed_in_time.messages import Message
+from filed_in_time.research import MODEL, Reply, Target
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS drafts (
@@ -32,6 +34,38 @@ CREATE TABLE IF NOT EXISTS evidence (
     draft_id   INTEGER NOT NULL REFERENCES drafts (id) ON DELETE CASCADE,
     claim      TEXT NOT NULL,
     source_url TEXT NOT NULL,
+    checked_on TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS sample (       -- groups drawn for contact research
+    ein      TEXT PRIMARY KEY,
+    position INTEGER NOT NULL,            -- the order they were drawn in
+    target   TEXT NOT NULL                -- JSON, from the IRS files
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS calls (        -- every call to Claude, whether or not it worked
+    id          INTEGER PRIMARY KEY,
+    ein         TEXT NOT NULL REFERENCES sample (ein),
+    called_at   TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    stop_reason TEXT NOT NULL,
+    usage       TEXT NOT NULL,            -- JSON
+    cost_usd    REAL NOT NULL,
+    request_id  TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS findings (     -- the latest usable answer for each group
+    ein         TEXT PRIMARY KEY REFERENCES sample (ein),
+    answer      TEXT NOT NULL,            -- JSON, in research.ANSWER_FORMAT
+    page_checks TEXT NOT NULL,            -- JSON, one result for each claim, in order
+    found_at    TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS hand_checks (  -- a person's verdict after reading the sources
+    ein        TEXT PRIMARY KEY REFERENCES findings (ein) ON DELETE CASCADE,
+    same_group TEXT NOT NULL CHECK (same_group IN ('yes', 'no', 'unsure')),
+    usable     TEXT NOT NULL CHECK (usable IN ('yes', 'no', 'unsure')),
+    note       TEXT NOT NULL,
     checked_on TEXT NOT NULL
 ) STRICT;
 """
@@ -54,6 +88,24 @@ class Draft(NamedTuple):
     message: Message
     as_of: dt.date
     evidence: tuple[Evidence, ...] = ()
+
+
+class HandCheck(NamedTuple):
+    """What a person concluded from the sources themselves."""
+
+    same_group: str
+    usable: str
+    note: str
+    checked_on: dt.date
+
+
+class Finding(NamedTuple):
+    """What the research says about one group. A lead, until a person has checked it."""
+
+    target: Target
+    answer: dict[str, Any]
+    page_checks: dict[str, Any]
+    hand_check: HandCheck | None
 
 
 @contextmanager
@@ -125,3 +177,79 @@ class Store:
         return tuple(
             Evidence(claim, url, dt.date.fromisoformat(checked)) for claim, url, checked in rows
         )
+
+    def save_sample(self, targets: Iterable[Target]) -> None:
+        self._connection.executemany(
+            "INSERT INTO sample (ein, position, target) VALUES (?, ?, ?)",
+            [(target.ein, i, target.to_json()) for i, target in enumerate(targets, 1)],
+        )
+
+    def sample(self) -> list[Target]:
+        rows = self._connection.execute("SELECT target FROM sample ORDER BY position")
+        return [Target.from_json(row["target"]) for row in rows]
+
+    def record_call(self, target: Target, reply: Reply) -> None:
+        """Log a call to Claude and save at once, so money spent is never forgotten."""
+        self._connection.execute(
+            "INSERT INTO calls (ein, called_at, model, stop_reason, usage, cost_usd, request_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                target.ein,
+                _now(),
+                MODEL,
+                reply.stop_reason,
+                json.dumps(reply.usage),
+                reply.cost,
+                reply.request_id,
+            ),
+        )
+        self._connection.commit()
+
+    def costs(self) -> list[float]:
+        return [row["cost_usd"] for row in self._connection.execute("SELECT cost_usd FROM calls")]
+
+    def spent(self) -> float:
+        return sum(self.costs())
+
+    def save_finding(
+        self, target: Target, answer: dict[str, Any], page_checks: dict[str, Any]
+    ) -> None:
+        self._connection.execute(
+            "INSERT OR REPLACE INTO findings (ein, answer, page_checks, found_at) "
+            "VALUES (?, ?, ?, ?)",
+            (target.ein, json.dumps(answer), json.dumps(page_checks), _now()),
+        )
+        self._connection.commit()
+
+    def save_hand_check(self, ein: str, check: HandCheck) -> None:
+        self._connection.execute(
+            "INSERT OR REPLACE INTO hand_checks (ein, same_group, usable, note, checked_on) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (ein, check.same_group, check.usable, check.note, check.checked_on.isoformat()),
+        )
+
+    def findings(self) -> list[Finding]:
+        rows = self._connection.execute(
+            "SELECT * FROM findings JOIN sample USING (ein) LEFT JOIN hand_checks USING (ein) "
+            "ORDER BY position"
+        )
+        return [
+            Finding(
+                target=Target.from_json(row["target"]),
+                answer=json.loads(row["answer"]),
+                page_checks=json.loads(row["page_checks"]),
+                hand_check=HandCheck(
+                    row["same_group"],
+                    row["usable"],
+                    row["note"],
+                    dt.date.fromisoformat(row["checked_on"]),
+                )
+                if row["same_group"]
+                else None,
+            )
+            for row in rows
+        ]
+
+
+def _now() -> str:
+    return dt.datetime.now(tz=dt.UTC).isoformat(timespec="seconds")

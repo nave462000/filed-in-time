@@ -32,7 +32,7 @@ def save(filings: Iterable[Filing], published: dt.date, data_dir: Path) -> Path:
         io.TextIOWrapper(compressed, "ascii", newline="") as text,
     ):
         writer = csv.writer(text, lineterminator="\n")
-        writer.writerow(Filing._fields)
+        writer.writerow(("ein", "tax_year", "year_end", "terminated"))
         for filing in filings:
             closed = "T" if filing.terminated else "F"
             writer.writerow((filing.ein, filing.tax_year, filing.year_end, closed))

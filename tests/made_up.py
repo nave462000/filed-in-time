@@ -116,12 +116,13 @@ def _write_list(data_dir: Path, source: Source, published: str, groups: Sequence
                 "FILING_REQ_CD",
                 "TAX_PERIOD",
                 "RULING",
+                "NTEE_CD",
             ]
         )
         for g in groups:
             writer.writerow(
                 (
                     g.ein, g.name, g.chapter, g.city, g.state, g.group_number, g.affiliation,
-                    g.filing_code, month(g.last_return), f"{g.recognized or 0}01",
+                    g.filing_code, month(g.last_return), f"{g.recognized or 0}01", g.category,
                 )
             )  # fmt: skip

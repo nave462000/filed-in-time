@@ -63,7 +63,9 @@ def test_no_email_addresses_or_phone_numbers() -> None:
         place
         for place, line in lines()
         if any(not allowed_email.fullmatch(email) for email in EMAIL.findall(line))
-        or any(phone != IRS_PHONE and "555-01" not in phone for phone in PHONE.findall(line))
+        or any(
+            phone != IRS_PHONE and not re.search(r"555.01", phone) for phone in PHONE.findall(line)
+        )
     ]
 
 

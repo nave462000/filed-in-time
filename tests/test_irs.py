@@ -14,8 +14,27 @@ def test_reads_epostcards(data_dir: Path) -> None:
     path = sources.latest(sources.EPOSTCARDS, data_dir).path
     filings = {filing.ein: filing for filing in irs.read_filings(path, count)}
     assert count == irs.RowCount(read=10, unreadable=0)
-    assert filings["000000001"] == ("000000001", 2023, Month(2023, 12), False)
+    maple = filings["000000001"]
+    assert maple[:4] == ("000000001", 2023, Month(2023, 12), False)
+    assert maple.website == "https://mapleclub.example"
     assert filings["000000004"].terminated
+
+
+@pytest.mark.parametrize(
+    ("given", "website"),
+    [
+        ("www.club.example", "https://www.club.example"),
+        ("HTTP://club.example/about us", ""),
+        ("http://club.example/about", "http://club.example/about"),
+        ("N/A", ""),
+        ("none", ""),
+        ("pat@club.example", ""),
+        ("The Garden Club", ""),
+    ],
+)
+def test_keeps_only_real_web_addresses(tmp_path: Path, given: str, website: str) -> None:
+    path = zipped(tmp_path / "x.zip", epostcard(field_8=given))
+    assert [filing.website for filing in irs.read_filings(path)] == [website]
 
 
 def test_a_stray_pipe_after_the_columns_we_use_does_no_harm(data_dir: Path) -> None:
@@ -65,8 +84,8 @@ def test_keeps_a_group_whose_recognition_date_has_no_month(tmp_path: Path) -> No
     """The real list has one like this, and it's a parent organization."""
     path = tmp_path / "list.csv"
     path.write_text(
-        "EIN,NAME,SORT_NAME,CITY,STATE,GROUP,AFFILIATION,FILING_REQ_CD,TAX_PERIOD,RULING\n"
-        "000000001,OLD PARENT,,FRESNO,CA,0212,6,01,202605,190900\n"
+        "EIN,NAME,SORT_NAME,CITY,STATE,GROUP,AFFILIATION,FILING_REQ_CD,TAX_PERIOD,RULING,NTEE_CD\n"
+        "000000001,OLD PARENT,,FRESNO,CA,0212,6,01,202605,190900,\n"
     )
     assert [group.recognized for group in irs.read_groups([path])] == [1909]
 

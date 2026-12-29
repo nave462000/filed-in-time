@@ -72,7 +72,7 @@ status in 2023, 19% have had it restored.
 |---|---|---|
 | 1. Find | Downloads the IRS files, applies the rule and checks it against last year | Done |
 | 2. Parents | Ranks parent organizations by the chapters they're likely to lose, and drafts an email to each | Done |
-| 3. Research | Looks for a current public contact for each group, with a source for every claim | Next |
+| 3. Research | Looks for a current public contact for each group, with a source for every claim | Built, not yet run |
 | 4. Review | Shows the owner each draft beside its evidence, to approve, edit or reject | |
 | 5. Send | Sends approved messages only. Off by default | |
 | 6. Measure | Compares filing rates between groups told in February and groups told in April | |
@@ -96,6 +96,8 @@ filed-in-time fetch
 ```bash
 filed-in-time report
 ```
+
+[Looking for contacts](docs/research.md) also needs a Claude API account. Nothing else does.
 
 The report takes under a minute. Your totals will differ a little from the ones above, because the
 IRS updates its files every month.
@@ -134,7 +136,9 @@ data file or secret has been committed. Run it before you push: this repository 
 | [`report.py`](src/filed_in_time/report.py) | Totals |
 | [`parents.py`](src/filed_in_time/parents.py), [`outreach.py`](src/filed_in_time/outreach.py) | The parent ranking, and an email for each parent that's been researched |
 | [`messages.py`](src/filed_in_time/messages.py) | The fixed wording, and the checks every message has to pass |
-| [`store.py`](src/filed_in_time/store.py) | The private database of drafts and evidence |
+| [`research.py`](src/filed_in_time/research.py) | One bounded Claude call per group, with web search, page views and a fixed answer format |
+| [`survey.py`](src/filed_in_time/survey.py), [`pages.py`](src/filed_in_time/pages.py) | Runs the research within a budget, and checks every quote against its page |
+| [`store.py`](src/filed_in_time/store.py) | The private database of drafts, findings and spending |
 
 ## License
 

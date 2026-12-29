@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import re
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
@@ -45,6 +46,8 @@ class Filing(NamedTuple):
     tax_year: int
     year_end: Month
     terminated: bool
+    website: str = ""
+    """The website it gave, as a full address. Blank if it gave none that could be one."""
 
 
 class Group(NamedTuple):
@@ -64,6 +67,8 @@ class Group(NamedTuple):
     """The latest tax year it filed any form for. None if it has never filed."""
     recognized: int | None
     """The year the IRS recognized its status."""
+    category: str = ""
+    """What kind of group it is, as an NTEE code such as A65. Often blank."""
 
     @property
     def is_chapter(self) -> bool:
@@ -101,7 +106,7 @@ def read_filings(path: Path, count: RowCount | None = None) -> Iterator[Filing]:
         # that when it shifts a column used here; further right it does no harm.
         if len(row) < 26 or row[3] != "T" or row[4] not in ("T", "F"):
             raise ValueError
-        return Filing(_ein(row[0]), int(row[1]), _year_end(row[6]), row[4] == "T")
+        return Filing(_ein(row[0]), int(row[1]), _year_end(row[6]), row[4] == "T", _website(row[7]))
 
     return _read(_pipe_rows(path), make, path, count)
 
@@ -148,6 +153,7 @@ _GROUP_COLUMNS = (
     "FILING_REQ_CD",
     "TAX_PERIOD",
     "RULING",
+    "NTEE_CD",
 )
 
 
@@ -162,6 +168,7 @@ def _group(
     code: str,
     period: str,
     ruling: str,
+    category: str,
 ) -> Group:
     return Group(
         ein=_ein(ein),
@@ -174,6 +181,7 @@ def _group(
         filing_code=code.zfill(2),
         last_return=_optional_month(period),
         recognized=_optional_year(ruling),
+        category="" if category == "NA" else category,
     )
 
 
@@ -216,6 +224,17 @@ def _ein(text: str) -> str:
     if not (text.isascii() and text.isdigit() and len(text) <= 9):
         raise ValueError
     return text.zfill(9)
+
+
+_WEBSITE = re.compile(r"(https?://)?([a-z0-9-]+\.)+[a-z]{2,}(/\S*)?", re.IGNORECASE)
+
+
+def _website(text: str) -> str:
+    """A web address, or nothing. The field also holds "N/A", names and email addresses."""
+    text = text.strip()
+    if not _WEBSITE.fullmatch(text):
+        return ""
+    return text if text.lower().startswith("http") else f"https://{text}"
 
 
 @cache

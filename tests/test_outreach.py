@@ -109,3 +109,14 @@ def test_parents_prints_names_only_when_asked_to(
     assert "EXAMPLE GROUP 1" in capsys.readouterr().out
     run(data, "parents", "--today", "2026-12-29", "--totals")
     assert "EXAMPLE GROUP" not in capsys.readouterr().out
+
+
+def test_drawing_a_sample_costs_nothing_and_is_kept(
+    data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for _ in range(2):
+        run(data, "research", "--today", "2026-12-29", "--sample", "1", "--limit", "0")
+    assert capsys.readouterr().out == "Drew 1 of 2 groups, with seed 2027.\n"
+    with open_store(data) as store:
+        assert len(store.sample()) == 1
+        assert store.spent() == 0

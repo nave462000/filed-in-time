@@ -9,7 +9,17 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from filed_in_time import irs, messages, outreach, parents, report, snapshot, sources
+from filed_in_time import (
+    irs,
+    messages,
+    outreach,
+    parents,
+    report,
+    research,
+    snapshot,
+    sources,
+    survey,
+)
 from filed_in_time.deadlines import loss_deadline
 from filed_in_time.store import open_store
 
@@ -18,6 +28,7 @@ _EXPECTED = (
     sources.MissingFileError,
     irs.FormatError,
     outreach.NotesError,
+    survey.BudgetError,
 )
 
 
@@ -67,6 +78,29 @@ def _parser() -> argparse.ArgumentParser:
     )
     ranking.set_defaults(run=_parents)
 
+    study = commands.add_parser(
+        "research", help="look for a current contact for a random sample of groups, using Claude"
+    )
+    _add_date(study, "--today", dt.datetime.now(tz=dt.UTC).date(), "count from this day")
+    _add_date(
+        study,
+        "--due",
+        loss_deadline(report.BACKTEST_LAST_FILED.plus(12)).due,
+        "draw from groups with this deadline",
+    )
+    study.add_argument("--state", default="CA", help="draw from this state (default: CA)")
+    study.add_argument("--sample", type=int, default=100, help="how many to draw (default: 100)")
+    study.add_argument("--seed", type=int, default=2027, help="for the draw (default: 2027)")
+    study.add_argument("--limit", type=int, help="research only this many of them for now")
+    study.add_argument(
+        "--budget",
+        type=float,
+        default=5.00,
+        help="stop before the total ever spent passes this many dollars (default: 5)",
+    )
+    study.add_argument("--totals", action="store_true", help="only print totals. Names no one")
+    study.set_defaults(run=_research)
+
     drafts = commands.add_parser("drafts", help="print every draft with its evidence. Private")
     drafts.set_defaults(run=_drafts)
     return parser
@@ -114,6 +148,27 @@ def _parents(args: argparse.Namespace) -> None:
     with open_store(args.data_dir) as store:
         store.save(drafts)
     print(f"{len(drafts)} drafts saved. Read them with: filed-in-time drafts")
+
+
+def _research(args: argparse.Namespace) -> None:
+    with open_store(args.data_dir) as store:
+        if args.totals:
+            print(survey.totals_to_markdown(store), end="")
+            return
+        try:
+            import anthropic
+        except ImportError:
+            sys.exit('filed-in-time: this needs the Claude SDK. Run: pip install ".[research]"')
+        if not store.sample():
+            targets = research.find_targets(args.data_dir, args.today, args.due, args.state)
+            store.save_sample(research.draw(targets, args.sample, args.seed))
+            print(f"Drew {len(store.sample())} of {len(targets):,} groups, with seed {args.seed}.")
+        targets = store.sample()[: args.limit]
+        try:
+            client = anthropic.Anthropic(max_retries=5)
+            survey.run(client, store, targets, args.today, args.budget)
+        except (anthropic.AnthropicError, TypeError) as error:
+            sys.exit(f"filed-in-time: Claude API: {error}")
 
 
 def _drafts(args: argparse.Namespace) -> None:
