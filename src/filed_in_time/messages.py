@@ -1,0 +1,247 @@
+"""Write the messages, from fixed wording and facts in the IRS files.
+
+Everything a message says about filing comes from filing_instructions.txt. A person has read that
+text against irs.gov, and REVIEWED records which version they read. No AI model writes any of it.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import re
+import tomllib
+from collections import Counter
+from collections.abc import Sequence
+from importlib import resources
+from pathlib import Path
+from typing import NamedTuple
+
+from filed_in_time.deadlines import Month, loss_deadline
+from filed_in_time.parents import Parent
+from filed_in_time.report import BACKTEST_LAST_FILED
+from filed_in_time.risk import AtRisk
+
+INSTRUCTIONS = (
+    resources.files("filed_in_time").joinpath("filing_instructions.txt").read_text("utf-8").strip()
+)
+REVIEWED = "eac95b681457e3afad1e00308bd0785da99eeeac1aebeb321cf2f1d195d48385"
+"""The SHA-256 of the instructions as last checked against irs.gov. A test compares them, so the
+wording can't change without someone reading it again and updating this."""
+
+PROJECT_URL = "https://github.com/nave462000/filed-in-time"
+NOT_THE_IRS = "We aren't the IRS, and we aren't connected to it."
+NEVER_ASKS = "We'll never ask you for money, logins or documents."
+OPT_OUT = 'If you\'d rather not hear from us again, reply "stop".'
+
+
+class Sender(NamedTuple):
+    """The real person or group a message comes from."""
+
+    name: str
+    postal_address: str
+
+
+UNKNOWN_SENDER = Sender("[sender's name]", "[sender's postal address]")
+"""Stands in until the owner fills in data/sender.toml. A message holding it can't be approved."""
+
+
+class Message(NamedTuple):
+    subject: str
+    body: str
+
+
+def load_sender(data_dir: Path) -> Sender:
+    path = data_dir / "sender.toml"
+    if not path.exists():
+        return UNKNOWN_SENDER
+    values = tomllib.loads(path.read_text("utf-8"))
+    return Sender(values["name"].strip(), values["postal_address"].strip())
+
+
+HOW_CHAPTERS_FILE = {
+    "chapters": (
+        "Your guidance says each {chapter} files for itself. Could you pass this on to the ones "
+        "that are still active?"
+    ),
+    "head office": (
+        "Your guidance says your office files for its {chapters}. These have nothing on file for "
+        "the last two years. Some may have closed. Could you check whether any are still active, "
+        "and file for those?"
+    ),
+    "group return": (
+        "Your latest Form 990 says it's a group return that covers all of your {chapters}, so "
+        "they may be fine. But the IRS files don't show that. They still list these as last "
+        "filing for {last_filed}, and {lost} of your other {chapters} lost their status on "
+        "{lost_on}.\n\n"
+        "One possible reason: the IRS says a group return needs its own EIN, separate from the "
+        "parent's (Rev. Proc. 2026-8, section 4.07, "
+        "https://www.irs.gov/irb/2026-04_IRB#REV-PROC-2026-8). Yours was filed under your main "
+        "EIN. Could you ask the IRS whether each {chapter} has been credited? Its number for "
+        "nonprofits is 877-829-5500."
+    ),
+    "unknown": (
+        "Could you check which of these are still active, and make sure someone files for each "
+        "one that is?"
+    ),
+}
+"""What to ask, depending on who files for a parent's chapters."""
+
+
+def to_parent(
+    parent: Parent,
+    name: str,
+    chapters: str,
+    who_files: str,
+    sender: Sender,
+    as_of: dt.date,
+    note: str = "",
+) -> Message:
+    """One email to a head office, listing its own chapters and no one else's.
+
+    `chapters` is what the parent calls them, in the plural: clubs, councils, posts. `note` is one
+    more sentence of fact about this parent, for the owner to check like the rest.
+    """
+    chapter = chapters.removesuffix("s")
+    count = len(parent.at_risk)
+    listed = sorted(
+        parent.at_risk, key=lambda c: (c.due, c.group.state, c.group.city, c.group.chapter)
+    )
+    request = HOW_CHAPTERS_FILE[who_files].format(
+        chapter=chapter,
+        chapters=chapters,
+        last_filed=listed[0].last_filed.year,
+        lost=parent.lost,
+        lost_on=_long(loss_deadline(BACKTEST_LAST_FILED).due),
+    )
+
+    parts = [
+        "Hello,",
+        f"{count} {name} {chapters} are on course to lose their federal tax-exempt status"
+        f"{_deadlines(listed)}. That's what public IRS files show as of {_long(as_of)}. "
+        f"The {chapters} are listed at the end of this email.",
+        " ".join(filter(None, [request, note])),
+        *_patterns(parent, chapters),
+    ]
+    if who_files != "group return":
+        parts += [
+            f"One filing for each {chapter}, before its deadline, is enough to stop this. After "
+            "that, it would have to apply to the IRS again and pay a fee.",
+            INSTRUCTIONS,
+        ]
+    parts += [
+        _who_we_are(f"these {chapters}", sender, as_of),
+        f"THE {count} {chapters.upper()}\n\n" + "\n".join(map(_line, listed)),
+    ]
+    return Message(
+        f"{count} {name} {chapters} could lose their tax-exempt status by {_long(listed[-1].due)}",
+        "\n\n".join(parts) + "\n",
+    )
+
+
+def _deadlines(listed: Sequence[AtRisk]) -> str:
+    """When they're due, with a count for each date if there are several."""
+    counts = sorted(Counter(chapter.due for chapter in listed).items())
+    if len(counts) == 1:
+        return f" on {_long(counts[0][0])}"
+    each = [f"{number} on {_long(due)}" for due, number in counts]
+    return f": {', '.join(each[:-1])} and {each[-1]}"
+
+
+def _patterns(parent: Parent, chapters: str) -> list[str]:
+    """Things the head office may not know that show up only across all its chapters."""
+    found = []
+    place, together = parent.shared_city()
+    count = len(parent.at_risk)
+    if count >= 10 and together * 2 >= count:
+        which = f"All {count}" if together == count else f"{together} of the {count}"
+        found.append(
+            f"{which} are registered in {place}, so that's where the IRS sends its reminders."
+        )
+    behind = parent.chapters - parent.up_to_date - count
+    if behind * 4 >= parent.chapters:
+        found.append(
+            f"Another {behind} of your {parent.chapters} {chapters} have nothing on file for the "
+            "last full year either, so they could be next."
+        )
+    return [" ".join(found)] if found else []
+
+
+def _who_we_are(subject: str, sender: Sender, as_of: dt.date) -> str:
+    return (
+        "WHO WE ARE\n\n"
+        "Filed in Time is an independent, open-source project that looks for small nonprofits "
+        f"about to lose their status for not filing: {PROJECT_URL}\n"
+        f"{NOT_THE_IRS} {NEVER_ASKS}\n\n"
+        f"We found {subject} in public IRS files dated {_long(as_of)}. New filings take weeks to "
+        "show up there, so please ignore this if it's already done.\n\n"
+        f"{OPT_OUT}\n\n"
+        f"{sender.name}\n{sender.postal_address}"
+    )
+
+
+def _line(chapter: AtRisk) -> str:
+    """Identify a chapter without naming a person.
+
+    The IRS's second name line usually starts with the chapter's number, which is all a head office
+    needs. What follows is sometimes a volunteer's name, so it's left out.
+    """
+    group = chapter.group
+    number = re.match(r"\d+", group.chapter)
+    label = f"No. {number.group()}" if number else group.chapter or group.name
+    return (
+        f"- {label}, {group.city.title()}, {group.state}, EIN {group.ein[:2]}-{group.ein[2:]}: "
+        f"last filed for {_year(chapter.last_filed)}, due {_long(chapter.due)}"
+    )
+
+
+def _year(year_end: Month) -> str:
+    if year_end.month == 12:
+        return str(year_end.year)
+    return f"the year ending {dt.date(year_end.year, year_end.month, 1):%B %Y}"
+
+
+def _long(day: dt.date) -> str:
+    return f"{day:%B} {day.day}, {day.year}"
+
+
+_URL = re.compile(r"https?://[^\s)>\]]+")
+_ALLOWED_LINK = re.compile(r"https://(www|sa\.www4)\.irs\.gov/\S+|" + re.escape(PROJECT_URL))
+_PLACEHOLDER = re.compile(r"\[[^\]\n]*\]|\{[^}\n]*\}")
+_ASKS_FOR = re.compile(
+    r"password|social security|\bssn\b|credit card|bank account|gift card|wire transfer|"
+    r"\bdonat|\binvoice|\bpay us\b|send us (your|the|a)\b",
+    re.IGNORECASE,
+)
+
+
+def problems(message: Message, as_of: dt.date) -> list[str]:
+    """Reasons a message must not go out, whoever wrote or edited it."""
+    text = f"{message.subject}\n{message.body}"
+    found = [
+        reason
+        for reason, required in (
+            ("It doesn't say it isn't from the IRS.", NOT_THE_IRS),
+            ("It doesn't promise never to ask for money, logins or documents.", NEVER_ASKS),
+            ("It doesn't say how to opt out.", OPT_OUT),
+            ("It doesn't say what date the IRS files are from.", _long(as_of)),
+        )
+        if required not in message.body
+    ]
+    if "HOW TO FILE" in text and INSTRUCTIONS not in message.body:
+        found.append("The filing instructions aren't the reviewed text, word for word.")
+    found += [
+        f"It links to {url}, which isn't irs.gov or this project."
+        for url in _URL.findall(text)
+        if not _ALLOWED_LINK.fullmatch(url.rstrip(".,"))
+    ]
+    found += [f"It still has a blank to fill in: {gap}" for gap in _PLACEHOLDER.findall(text)]
+    found += [f'It seems to ask for something: "{word}"' for word in _requests(message.body)]
+    return found
+
+
+def _requests(body: str) -> Sequence[str]:
+    return [match.group() for match in _ASKS_FOR.finditer(body)]
+
+
+def fingerprint(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()

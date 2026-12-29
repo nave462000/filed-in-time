@@ -1,0 +1,15 @@
+HOW TO FILE
+
+Most groups that normally take in $50,000 or less a year can file Form 990-N, the "e-Postcard". It's short and free, and there's no penalty for filing it late.
+
+1. On a computer, go to https://www.irs.gov/990n. The IRS says not to use a phone or tablet.
+2. Sign in with Login.gov or ID.me, or create an account there.
+3. File for the most recent tax year that has ended. Doing that before the deadline stops the automatic loss, even if earlier years are still missing.
+
+The IRS site doesn't take earlier years. An IRS-approved provider can file those: https://www.irs.gov/e-file-providers/exempt-organizations-and-other-tax-exempt-entities-modernized-e-file-mef-providers
+
+Groups that take in more than $50,000, and some other kinds, need a longer form: https://www.irs.gov/charities-non-profits/form-990-series-which-forms-do-exempt-organizations-file
+
+A group that has closed can say so on a final Form 990-N.
+
+If the site gives you trouble, call the IRS at 877-829-5500. It says a representative can file the form for you.

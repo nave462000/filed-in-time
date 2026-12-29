@@ -54,8 +54,10 @@ ever reach 100%, because many of these groups have closed. The files can't say w
 for a sign of life is part of the research step.
 
 **Parent organizations are the place to start.** Chapters of a larger organization filed on their
-own 32% of the time, against 18% for independent groups. One email to a head office can reach many
-chapters at once.
+own 32% of the time, against 18% for independent groups, and one email to a head office can reach
+many of them. Ten of the 518 parents with a chapter at risk account for 42% of the losses to expect
+by May 17. Their chapters mostly lapse in blocks, not one by one, which points to a cause the head
+office can fix ([what we found](docs/parents.md)).
 
 **It has a blind spot.** The rule caught 55% of the small groups that lost their status that day.
 Nearly all the rest had never filed anything, so they don't appear in the file it reads. Another
@@ -69,8 +71,8 @@ status in 2023, 19% have had it restored.
 | Step | What it does | |
 |---|---|---|
 | 1. Find | Downloads the IRS files, applies the rule and checks it against last year | Done |
-| 2. Parents | Ranks parent organizations by the chapters they're likely to lose | Next |
-| 3. Research | Looks for a current public contact for each group, with a source for every claim | |
+| 2. Parents | Ranks parent organizations by the chapters they're likely to lose, and drafts an email to each | Done |
+| 3. Research | Looks for a current public contact for each group, with a source for every claim | Next |
 | 4. Review | Shows the owner each draft beside its evidence, to approve, edit or reject | |
 | 5. Send | Sends approved messages only. Off by default | |
 | 6. Measure | Compares filing rates between groups told in February and groups told in April | |
@@ -130,6 +132,9 @@ data file or secret has been committed. Run it before you push: this repository 
 | [`irs.py`](src/filed_in_time/irs.py) | Readers for the IRS files |
 | [`sources.py`](src/filed_in_time/sources.py), [`snapshot.py`](src/filed_in_time/snapshot.py) | Dated downloads, and the monthly copy needed to measure results |
 | [`report.py`](src/filed_in_time/report.py) | Totals |
+| [`parents.py`](src/filed_in_time/parents.py), [`outreach.py`](src/filed_in_time/outreach.py) | The parent ranking, and an email for each parent that's been researched |
+| [`messages.py`](src/filed_in_time/messages.py) | The fixed wording, and the checks every message has to pass |
+| [`store.py`](src/filed_in_time/store.py) | The private database of drafts and evidence |
 
 ## License
 
