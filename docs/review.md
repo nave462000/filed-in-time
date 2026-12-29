@@ -42,12 +42,21 @@ filed-in-time research --draft
 filed-in-time review
 ```
 
-The first writes to [parent organizations](parents.md), the second to groups with a
-[usable contact](research.md). The page asks once for the sender's name and postal address. They go
+The first writes to [parent organizations](parents.md), the second to groups whose
+[contact](research.md) you've checked. The page asks once for the sender's name and postal address. They go
 at the end of every message, and nothing can be approved without them.
 
-The Research tab lists every result, for checking 30 of them by hand. The Replies tab holds
-[what comes back](sending.md#reading-replies).
+The Replies tab holds [what comes back](sending.md#reading-replies).
+
+## Checking contacts
+
+The Research tab lists every contact the research found. A single group gets no draft, and no
+message, until you've confirmed its contact there. For each one:
+
+1. Open the sources. In most browsers, each opens at the quote and marks it.
+2. Say whether they show the same group, and whether the contact would reach someone who runs it
+   today. "Unsure" is a fine answer, and it leaves the group out.
+3. Save. The next one comes up by itself.
 
 ## Keeping it private
 

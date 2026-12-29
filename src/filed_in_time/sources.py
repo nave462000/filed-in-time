@@ -23,7 +23,7 @@ from filed_in_time.irs import ENCODING
 
 _CHUNK = 1 << 20
 _TRIES = 3
-_USER_AGENT = "filed-in-time (open-source; public IRS data)"
+_USER_AGENT = "Mozilla/5.0 (compatible; downloads public data)"
 
 
 class Source(NamedTuple):

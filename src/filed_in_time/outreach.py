@@ -118,7 +118,7 @@ def draft_groups(
     standings: Mapping[str, Standing],
     first_sent: Mapping[str, Sent] | None = None,
 ) -> list[Draft]:
-    """Write one message for each group with a usable email address or web form.
+    """Write one message for each group whose email address or web form a person has checked.
 
     `standings` say where each group stands in the newest IRS files. One that has filed since it
     was researched gets no message. Given `first_sent`, write reminders, as for parents.
@@ -126,7 +126,7 @@ def draft_groups(
     drafts = []
     for finding in findings:
         target, contact = finding.target, finding.answer["contact"]
-        if not survey.can_be_written_to(finding.answer):
+        if not finding.holds_up or not survey.can_be_written_to(finding.answer):
             continue
         standing = standings.get(target.ein)
         if not standing or (standing.status, standing.last_filed) != (

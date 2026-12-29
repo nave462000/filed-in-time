@@ -13,7 +13,15 @@ from filed_in_time.messages import Sender
 from filed_in_time.pages import PageCheck
 from filed_in_time.replies import new_text
 from filed_in_time.sending import is_in_progress
-from filed_in_time.store import Decision, Draft, Evidence, Finding, Kind, SavedReply, Sent
+from filed_in_time.store import (
+    Decision,
+    Draft,
+    Evidence,
+    Finding,
+    Kind,
+    SavedReply,
+    Sent,
+)
 
 NOBODY = "nobody"
 """What the form says when an email isn't about anyone we wrote to."""
@@ -380,7 +388,7 @@ def _evidence(items: Sequence[Evidence]) -> Html:
             if item.quote
             else Html(""),
             dated=fill("Dated {date}. ", date=item.dated) if item.dated else Html(""),
-            link=_link(item.source_url),
+            link=_link(item.source_url, item.quote),
             checked=_date(item.checked_on),
             check=_page_check(item.page_check),
         )
@@ -393,11 +401,19 @@ def _page_check(result: str) -> Html:
     return _pill(result.capitalize(), kinds.get(PageCheck(result), "good")) if result else Html("")
 
 
-def _link(url: str) -> Html:
-    """A link to a source. Only web addresses are clickable, whatever a page or model supplied."""
+def _link(url: str, quote: str = "") -> Html:
+    """A link to a source. Only web addresses are clickable, whatever a page or model supplied.
+
+    With a quote, the browser goes straight to those words on the page and marks them.
+    """
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https"):
         return fill("<span>{url}</span>", url=url)
+    words = quote.split()
+    if words and not parts.fragment:
+        ends = [words] if len(words) < 10 else [words[:4], words[-4:]]
+        marks = (urllib.parse.quote(" ".join(end), safe="").replace("-", "%2D") for end in ends)
+        url = f"{url.removesuffix('#')}#:~:text={','.join(marks)}"
     return fill(
         '<a href="{url}" target="_blank" rel="noopener noreferrer">{host}</a>',
         url=url,
@@ -640,12 +656,25 @@ words</label></fieldset>
 # Research results, for checking by hand
 
 
-def finding_list(findings: Sequence[Finding]) -> Html:
+def next_to_check(findings: Sequence[Finding], after: str = "") -> Finding | None:
+    """The next result with a contact that nobody has checked, starting over at the end."""
+    eins = [finding.target.ein for finding in findings]
+    start = eins.index(after) + 1 if after in eins else 0
+    waiting = (
+        finding
+        for finding in (*findings[start:], *findings[:start])
+        if finding.hand_check is None and survey.is_usable(finding.answer)
+    )
+    return next(waiting, None)
+
+
+def finding_list(findings: Sequence[Finding], needed: int) -> Html:
     checked = sum(finding.hand_check is not None for finding in findings)
     if not findings:
         return Html(
             "<h1>Research</h1><p>No results yet. docs/research.md explains how to run it.</p>"
         )
+    following = next_to_check(findings)
     rows = join(
         fill(
             """<tr><td><a href="/research/{ein}">{name}</a></td><td>{town}</td><td>{result}</td>
@@ -660,12 +689,23 @@ def finding_list(findings: Sequence[Finding]) -> Html:
     )
     return fill(
         """<h1>Research</h1>
-<p>{checked} of {total} checked by hand. The groups are in the random order they were drawn in, so
-the first 30 are a fair sample.</p>
+<p>{checked} of {total} checked by hand. {good} of those contacts hold up, and
+<a href="{plan}" target="_blank" rel="noopener noreferrer">the test</a> needs at least {needed}.
+The groups are in a random order, so the first 30 are a fair sample.</p>
+{button}
 <div class="scroll"><table><thead><tr><th>Group</th><th>Town</th><th>Contact</th><th>By hand</th>
 </tr></thead><tbody>{rows}</tbody></table></div>""",
         checked=checked,
         total=len(findings),
+        good=sum(finding.holds_up for finding in findings),
+        plan=f"{messages.PROJECT_URL}/blob/main/docs/test-plan.md",
+        needed=needed,
+        button=fill(
+            '<p><a class="button go" href="/research/{ein}">Check the next one</a></p>',
+            ein=following.target.ein,
+        )
+        if following
+        else Html(""),
         rows=rows,
     )
 

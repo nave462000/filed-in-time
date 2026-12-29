@@ -19,7 +19,9 @@ from filed_in_time.store import (
     ApprovalError,
     Draft,
     Evidence,
+    HandCheck,
     Kind,
+    Source,
     Store,
     StoreError,
     open_store,
@@ -252,6 +254,7 @@ def test_two_spellings_of_a_web_address_are_one(store: Store) -> None:
 def test_upgrades_an_older_database_and_keeps_what_is_in_it(tmp_path: Path) -> None:
     old = sqlite3.connect(tmp_path / "filed-in-time.sqlite3")
     old.executescript(f"{_STEPS[0]} PRAGMA user_version = 1;")
+    group = (TARGET.ein, TARGET.to_json())
     message = DRAFT.message
     old.execute(
         "INSERT INTO drafts (key, organization, recipient, channel, address, subject, body, "
@@ -263,7 +266,17 @@ def test_upgrades_an_older_database_and_keeps_what_is_in_it(tmp_path: Path) -> N
         "VALUES (?, 'approved', ?, '', '2026-12-29T00:00:00+00:00')",
         (DRAFT.key, DRAFT.fingerprint),
     )
-    old.execute("INSERT INTO sample (ein, position, target) VALUES ('000000001', 0, '{}')")
+    old.execute("INSERT INTO sample (ein, position, target) VALUES (?, 7, ?)", group)
+    old.execute(
+        "INSERT INTO findings (ein, answer, page_checks, found_at) "
+        "VALUES (?, '{\"contact\": null}', '{}', '2026-12-29T00:00:00+00:00')",
+        group[:1],
+    )
+    old.execute(
+        "INSERT INTO hand_checks (ein, same_group, usable, note, checked_on) "
+        "VALUES (?, 'yes', 'no', 'Closed', '2026-12-29')",
+        group[:1],
+    )
     old.execute(
         "INSERT INTO calls (ein, called_at, model, stop_reason, usage, cost_usd, request_id) "
         "VALUES ('000000001', '2026-12-29T00:00:00+00:00', 'm', 'end_turn', '{}', 0.25, '')"
@@ -275,3 +288,17 @@ def test_upgrades_an_older_database_and_keeps_what_is_in_it(tmp_path: Path) -> N
             assert [draft.message for draft in store.approved()] == [message]
             assert store.costs() == [0.25]
             assert store.spent() == 0.25
+            (finding,) = store.findings()
+            assert finding.source is Source.CLAUDE
+            assert finding.answer == {"contact": None}
+            assert finding.hand_check == HandCheck("yes", "no", "Closed", dt.date(2026, 12, 29))
+
+
+def test_a_new_answer_needs_a_new_hand_check(store: Store) -> None:
+    store.save_sample([TARGET])
+    store.save_finding(TARGET, {"contact": None}, {})
+    store.save_hand_check(TARGET.ein, HandCheck("yes", "no", "", dt.date(2026, 12, 29)))
+    store.save_finding(TARGET, {"contact": {}}, {})
+    (finding,) = store.findings()
+    assert finding.answer == {"contact": {}}
+    assert finding.hand_check is None

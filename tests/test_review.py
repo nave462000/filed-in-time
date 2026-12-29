@@ -21,7 +21,7 @@ from test_research import TARGET
 from test_sending import NEWEST, ONE, STILL, TODAY
 from test_store import DRAFT, bounce_back
 
-from filed_in_time import answers, messages, review
+from filed_in_time import answers, messages, review, review_pages
 from filed_in_time.messages import UNKNOWN_SENDER
 from filed_in_time.store import Draft, Evidence, Kind, Sent, open_store
 
@@ -95,7 +95,7 @@ def test_shows_a_draft_beside_its_evidence(browser: Browser) -> None:
     assert "Found on the page" in text
     assert "Dated 2026-10" in text
     assert "opened Dec 7, 2026" in text
-    assert 'href="https://chess.example"' in text
+    assert 'href="https://chess.example#:~:text=a%20quote"' in text
 
 
 def test_approving_records_it_for_that_exact_text(browser: Browser, data: Path) -> None:
@@ -237,6 +237,49 @@ def test_checking_research_by_hand(browser: Browser, data: Path) -> None:
         check = store.findings()[0].hand_check
     assert check
     assert (check.same_group, check.usable, check.note) == ("yes", "no", "Old address")
+
+
+def test_goes_from_one_contact_to_the_next(data: Path, browser: Browser) -> None:
+    """With hundreds of them to check, going back to the list each time would add up."""
+    groups = [TARGET._replace(ein=f"00000000{n}") for n in range(1, 5)]
+    with open_store(data) as store:
+        store.save_sample(groups[:2])
+        store.save_finding(groups[0], ANSWER, FOUND.page_checks)
+        store.save_finding(groups[1], {**ANSWER, "contact": None}, FOUND.page_checks)
+        for position, group in enumerate(groups[2:], 1):
+            store.save_site(group, position, "a contact to check", ANSWER, FOUND.page_checks)
+    listed = browser.get("/research").text
+    assert 'href="/research/000000001">Check the next one</a>' in listed
+
+    def check(number: int) -> str:
+        where = f"/research/00000000{number}"
+        reply = browser.submit(where, where, same_group="yes", usable="yes")
+        return str(reply.headers["Location"])
+
+    assert check(3) == "/research/000000004?done=next"
+    assert check(4) == "/research/000000001?done=next", "back to the one that was skipped"
+    assert check(1) == "/research?done=saved", "the one without a contact can wait"
+    listed = browser.get("/research").text
+    assert "3 of 4 checked by hand. 3 of those contacts hold up" in listed
+    assert "Check the next one" not in listed
+
+
+@pytest.mark.parametrize(
+    ("url", "quote", "link"),
+    [
+        ("https://x.example/a", "Plant sale", "https://x.example/a#:~:text=Plant%20sale"),
+        ("https://x.example/a", "A - B, C", "https://x.example/a#:~:text=A%20%2D%20B%2C%20C"),
+        (
+            "https://x.example/a",
+            "one two three four five six seven eight nine ten",
+            "https://x.example/a#:~:text=one%20two%20three%20four,seven%20eight%20nine%20ten",
+        ),
+        ("https://x.example/a#top", "Plant sale", "https://x.example/a#top"),
+        ("https://x.example/a", "", "https://x.example/a"),
+    ],
+)
+def test_a_source_opens_at_the_quote(url: str, quote: str, link: str) -> None:
+    assert f'href="{link}"' in review_pages._link(url, quote)
 
 
 # After approval

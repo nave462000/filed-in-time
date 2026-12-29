@@ -19,7 +19,7 @@ from importlib import resources
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from filed_in_time import answers, messages, replies, review_pages, sending
+from filed_in_time import answers, messages, replies, review_pages, sending, trial
 from filed_in_time.messages import Message, Sender
 from filed_in_time.review_pages import Html, draft_path
 from filed_in_time.store import (
@@ -143,6 +143,7 @@ class _Handler(BaseHTTPRequestHandler):
             "approved": "Approved. Changing a word or the address would cancel it.",
             "rejected": "Rejected.",
             "saved": "Saved.",
+            "next": "Saved. Here's the next one.",
             "stopped": "Recorded. We won't write to them again.",
         }.get(done, "")
         if path == "/":
@@ -160,7 +161,7 @@ class _Handler(BaseHTTPRequestHandler):
             if reply:
                 return self._reply(store, reply, notice)
         if path == "/research":
-            body = review_pages.finding_list(store.findings())
+            body = review_pages.finding_list(store.findings(), trial.FEWEST)
             return review_pages.page("Research", body, "Research", notice)
         if match := re.fullmatch(r"/drafts/([\w:]+)(/edit)?", path):
             draft = store.draft(match[1])
@@ -222,6 +223,9 @@ class _Handler(BaseHTTPRequestHandler):
                 dt.datetime.now(tz=dt.UTC).date(),
             )
             store.save_hand_check(match[1], check)
+            following = review_pages.next_to_check(store.findings(), after=match[1])
+            if following:
+                return _Redirect(f"/research/{following.target.ein}?done=next")
             return _Redirect("/research?done=saved")
         if path == "/replies/aside":
             return self._set_aside(store, form)

@@ -13,9 +13,11 @@ from typing import Any
 
 import pytest
 from conftest import SENT_AT
+from fake_claude import ANSWER
 from made_up import DECEMBER_2023, MAY, chapter, write_irs_files
 from test_mail import SENDER, SETTINGS
 from test_messages import at_risk, parent
+from test_research import TARGET
 from test_store import DRAFT, ask_to_stop, bounce_back
 
 from filed_in_time import mail, messages, sending
@@ -27,6 +29,7 @@ from filed_in_time.store import (
     REMINDER,
     ApprovalError,
     Draft,
+    HandCheck,
     Kind,
     Standing,
     Store,
@@ -653,3 +656,17 @@ def test_a_drafted_message_records_who_it_is_about() -> None:
     family = parent(at_risk(1), at_risk(2))
     assert {chapter.group.ein for chapter in family.at_risk} == {ONE.ein, TWO.ein}
     assert messages.problems(READY.message, READY.as_of) == []
+
+
+def test_a_single_group_waits_until_a_person_has_confirmed_its_contact(store: Store) -> None:
+    """Even if its draft was approved, and even if the check has been taken back since."""
+    store.save_sample([TARGET])
+    store.save_finding(TARGET, ANSWER, {"claims": [], "contact": ""})
+    draft = READY._replace(key=f"group:{TARGET.ein}")
+    unconfirmed = "haven't confirmed its contact"
+    assert unconfirmed in why(store, draft)
+    for verdict, waits in (("yes", False), ("unsure", True)):
+        store.save_hand_check(TARGET.ein, HandCheck("yes", verdict, "", TODAY))
+        assert (unconfirmed in why(store, draft)) is waits
+        assert (unconfirmed in why(store, draft._replace(key=draft.key + REMINDER))) is waits
+    assert unconfirmed not in why(store), "a parent organization has no such check"

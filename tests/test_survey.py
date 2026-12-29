@@ -160,3 +160,12 @@ def test_new_research_discards_the_old_hand_check(store: Store) -> None:
     store.save_hand_check("000000001", HandCheck("yes", "yes", "", TODAY))
     store.save_finding(TARGETS[0], NOT_FOUND, {"claims": [], "contact": None})
     assert store.findings()[0].hand_check is None
+
+
+def test_counts_only_what_claude_found(store: Store) -> None:
+    """What the free website reader found has totals of its own."""
+    run(store, FakeClaude(final(ANSWER)), count=1)
+    other = TARGET._replace(ein="000000099")
+    store.save_site(other, 1, "a contact to check", ANSWER, store.findings()[0].page_checks)
+    assert len(store.findings()) == 2
+    assert "# Contact research on 1 random groups" in survey.totals_to_markdown(store)

@@ -14,7 +14,16 @@ from filed_in_time.deadlines import Month
 from filed_in_time.messages import Message, Sender
 from filed_in_time.pages import PageCheck
 from filed_in_time.risk import Status
-from filed_in_time.store import Draft, Evidence, Finding, Sent, Standing, Subject, open_store
+from filed_in_time.store import (
+    Draft,
+    Evidence,
+    Finding,
+    HandCheck,
+    Sent,
+    Standing,
+    Subject,
+    open_store,
+)
 
 NOTES = """
 [[parent]]
@@ -201,7 +210,7 @@ FOUND = Finding(
     TARGET,
     ANSWER,
     {"claims": [PageCheck.FOUND] * 3, "contact": PageCheck.MISSING},
-    hand_check=None,
+    hand_check=HandCheck("yes", "yes", "", TODAY),
     found_on=TODAY,
 )
 PAT = Sender("Pat Example", "1 Example Street, Springfield")
@@ -260,6 +269,14 @@ def test_no_message_without_a_usable_written_address(changes: dict[str, object])
 
 
 @pytest.mark.parametrize(
+    "check",
+    [None, HandCheck("unsure", "yes", "", TODAY), HandCheck("yes", "no", "", TODAY)],
+)
+def test_no_message_until_a_person_has_confirmed_the_contact(check: HandCheck | None) -> None:
+    assert outreach.draft_groups([FOUND._replace(hand_check=check)], PAT, STILL) == []
+
+
+@pytest.mark.parametrize(
     "standings",
     [
         {},
@@ -296,11 +313,20 @@ def test_a_name_from_a_web_page_cannot_smuggle_in_a_link() -> None:
     assert any("https://evil.example/x" in problem for problem in draft.problems())
 
 
-def test_the_research_command_drafts_from_saved_results(data: Path) -> None:
+def test_the_research_command_drafts_from_checked_results(
+    data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     (data / "sender.toml").write_text(SENDER)
     with open_store(data) as store:
         store.save_sample([TARGET])
         store.save_finding(TARGET, ANSWER, FOUND.page_checks)
     run(data, "research", "--draft")
+    assert "0 drafts saved" in (output := capsys.readouterr().out)
+    assert "1 contacts have no draft until you check them" in output
+    with open_store(data) as store:
+        assert store.drafts() == []
+        store.save_hand_check(TARGET.ein, HandCheck("yes", "yes", "", TODAY))
+    run(data, "research", "--draft")
+    assert "no draft until" not in capsys.readouterr().out
     with open_store(data) as store:
         assert [draft.key for draft in store.drafts()] == ["group:000000001"]

@@ -14,6 +14,7 @@ can't. Then every one of these is checked again in the moment before each messag
 |---|---|
 | It's approved | For this exact text and address, and it still passes [every check](review.md#what-approval-means) |
 | It's signed | With the owner's own name and postal address |
+| Its contact holds up | For a single group, the owner has to have [checked it](review.md#checking-contacts) against its sources |
 | It hasn't gone out | One message to an organization, and at most one reminder, three weeks later or more |
 | They haven't answered | Any reply ends our outreach, by email or otherwise. One that looks automatic counts too, until the owner has read it |
 | Nothing from them is unread | An unread email also holds back any other message to the same address, such as one about a second group |

@@ -105,6 +105,9 @@ def reasons_to_wait(
             reasons.append("The email it answers has turned out to be about someone else.")
         return reasons
 
+    whom, _, ein = draft.organization_key.partition(":")
+    if whom == "group" and not store.holds_up(ein):
+        reasons.append("You haven't confirmed its contact on the Research tab.")
     if store.has_answered(draft.organization_key):
         reasons.append("They've been in touch, so no more outreach. See the Replies page.")
     elif store.has_unread(draft.address):

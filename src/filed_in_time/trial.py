@@ -50,8 +50,7 @@ def eligible(store: Store) -> list[Finding]:
     return [
         finding
         for finding in store.findings()
-        if (check := finding.hand_check)
-        and (check.same_group, check.usable) == ("yes", "yes")
+        if finding.holds_up
         and survey.can_be_written_to(finding.answer)
         # A chapter may hear from its head office, which could have had an email from us.
         and not finding.target.is_chapter
