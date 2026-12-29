@@ -145,13 +145,15 @@ class _Known:
         self._by_id = {_bare(send.message_id): send for send in store.sends()}
         self._texts: dict[str, list[str]] = defaultdict(list)
         self._subjects: list[tuple[str, str]] = []
+        self._messages: set[tuple[str, str]] = set()
         self._people: dict[str, set[str]] = defaultdict(set)
         for send in self._by_id.values():
             self._people[same_address(send.address)].add(send.organization)
             if draft := store.draft(send.draft_key):
                 self._texts[send.organization].append(draft.message.body)
-                self._subjects.append((_plain(draft.message.subject), send.organization))
-        self._bodies = {_plain(text) for texts in self._texts.values() for text in texts}
+                subject = _plain(draft.message.subject)
+                self._subjects.append((subject, send.organization))
+                self._messages.add((subject, _plain(draft.message.body)))
         for reply in store.replies():
             self.meet(reply.from_address, reply.organization)
 
@@ -167,8 +169,8 @@ class _Known:
         place of whoever wrote. Nor does our Message-ID, because a provider can replace it.
         """
         from_us, has_our_id = email.from_address in self.us, _bare(email.message_id) in self._by_id
-        is_our_text = _plain(email.body) in self._bodies
-        return (from_us and has_our_id) or (is_our_text and (from_us or has_our_id))
+        is_unchanged = (_plain(email.subject), _plain(email.body)) in self._messages
+        return (from_us and has_our_id) or (is_unchanged and (from_us or has_our_id))
 
     def organization(self, email: Incoming) -> str:
         """Who an email is about, or blank if that isn't certain."""

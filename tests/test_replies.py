@@ -157,14 +157,20 @@ def test_keeps_mail_it_cannot_match_for_the_owner_to_look_at(store: Store) -> No
 
 def test_our_own_copies_are_not_replies(store: Store) -> None:
     """Some providers replace our Message-ID, and some the address we send from."""
-    us = SETTINGS.from_address
-    as_sent = email(OURS, From=us, Message_ID=SENT, In_Reply_To="")
-    other_id = email(OURS, From=us, Message_ID="<new@provider.example>", In_Reply_To="")
-    other_sender = email(OURS, From="pat@provider.example", Message_ID=SENT, In_Reply_To="")
-    with_a_footer = email(f"{OURS}\nSent with ExampleMail", From=us, Message_ID=SENT)
+    us = {"From": SETTINGS.from_address, "Subject": DRAFT.message.subject, "In_Reply_To": ""}
+    as_sent = email(OURS, Message_ID=SENT, **us)
+    other_id = email(OURS, Message_ID="<new@provider.example>", **us)
+    other_sender = email(OURS, Message_ID=SENT, **(us | {"From": "pat@provider.example"}))
+    with_a_footer = email(f"{OURS}\nSent with ExampleMail", Message_ID=SENT, **us)
     assert collect(store, as_sent, other_id, other_sender, with_a_footer) == {}
     assert store.replies() == []
-    assert collect(store, email(OURS)) == {Kind.UNSORTED: 1}, "someone sent it back without a word"
+
+
+def test_our_text_sent_back_to_us_is_a_reply(store: Store) -> None:
+    same_subject = {"Subject": DRAFT.message.subject}
+    assert collect(store, email(OURS, **same_subject)) == {Kind.UNSORTED: 1}
+    group = {"From": f"'Robin' via Hello <{SETTINGS.from_address}>", "Message_ID": "<2@x.example>"}
+    assert collect(store, email(OURS, Subject="Unsubscribe", **group)) == {Kind.STOP: 1}
 
 
 def twin(store: Store) -> str:

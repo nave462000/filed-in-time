@@ -413,6 +413,18 @@ def test_the_owner_clears_a_pile_of_ads_at_once(browser: Browser, data: Path) ->
         assert [reply.id for reply in store.replies() if not reply.done] == [4, 2]
 
 
+def test_a_newsletter_need_not_count_as_a_request_to_stop(browser: Browser, data: Path) -> None:
+    when, sender = dt.datetime(2027, 1, 6, tzinfo=dt.UTC), "office@kites.example"
+    with open_store(data) as store:
+        store.save_reply("<k@x>", "", sender, when, "Kite news", "Fly!\n\nUnsubscribe", Kind.STOP)
+    browser.submit("/replies", "/replies/aside", reply_1="on")
+    with open_store(data) as store:
+        assert store.why_never("", sender) == "they asked us to stop", "to be on the safe side"
+    browser.submit("/replies/1", "/replies/1", kind="something else", then="done")
+    with open_store(data) as store:
+        assert store.why_never("", sender) == "", "so a first message can go there"
+
+
 def test_a_wrong_choice_can_be_corrected(browser: Browser, data: Path) -> None:
     ready(data, browser)
     browser.submit(PAGE, f"{PAGE}/sent")
