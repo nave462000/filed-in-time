@@ -56,8 +56,8 @@ for a sign of life is part of the research step.
 **Parent organizations are the place to start.** Chapters of a larger organization filed on their
 own 32% of the time, against 18% for independent groups, and one email to a head office can reach
 many of them. Ten of the 518 parents with a chapter at risk account for 42% of the losses to expect
-by May 17. Their chapters mostly lapse in blocks, not one by one, which points to a cause the head
-office can fix ([what we found](docs/parents.md)).
+by May 17. At four of those ten, most of the chapters at risk stopped filing together, which points
+to a cause the head office can fix ([what we found](docs/parents.md)).
 
 **It has a blind spot.** The rule caught 55% of the small groups that lost their status that day.
 Nearly all the rest had never filed anything, so they don't appear in the file it reads. Another
