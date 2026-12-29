@@ -265,8 +265,12 @@ class _Mailbox:
         try:
             self._box.login(self._settings.user, self._password)
         except (READ_ERROR, OSError):
-            self._box.shutdown()
+            self._hang_up()
             raise
+
+    def _hang_up(self) -> None:
+        with contextlib.suppress(OSError):  # The connection may be gone already.
+            self._box.shutdown()
 
     def listing(self) -> list[Any]:
         return _checked(self._box.list())
@@ -301,7 +305,7 @@ class _Mailbox:
                 part = f"(BODY.PEEK[]<0.{MOST_BYTES}>)"
                 status, answer = self._box.uid("FETCH", str(number), part)
             except (READ_ERROR, OSError):
-                self._box.shutdown()
+                self._hang_up()
                 self._connect()  # If the server is gone altogether, this fails, and reading stops.
                 self.open(self._folder)
                 continue
