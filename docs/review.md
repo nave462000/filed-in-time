@@ -1,7 +1,8 @@
 # Reviewing drafts
 
 `filed-in-time review` opens a page on your own computer. It shows each draft beside the evidence
-for it, and you approve, edit or reject it. Nothing can be sent from it. Sending doesn't exist yet.
+for it, and you approve, edit or reject it. Nothing can be sent from it. [Sending](sending.md) is a
+separate command, and it's off by default.
 
 ![A draft beside its evidence. Everything shown is made up.](images/review-page.png)
 
@@ -24,7 +25,8 @@ So if the IRS changes its rules and the filing instructions are updated, every e
 stops counting. [The tests](../tests/test_store.py) cover each of these.
 
 Decisions are only ever added. The database refuses to change or delete one. New drafts never
-replace one the owner has edited or decided on.
+replace one the owner has edited or decided on, unless the owner adds `--replace`. A message that
+has gone out can't be changed at all.
 
 ## Where the drafts come from
 
@@ -44,7 +46,8 @@ The first writes to [parent organizations](parents.md), the second to groups wit
 [usable contact](research.md). The page asks once for the sender's name and postal address. They go
 at the end of every message, and nothing can be approved without them.
 
-The Research tab lists every result, for checking 30 of them by hand.
+The Research tab lists every result, for checking 30 of them by hand. The Replies tab holds
+[what comes back](sending.md#reading-replies).
 
 ## Keeping it private
 

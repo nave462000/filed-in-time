@@ -1,0 +1,124 @@
+# Sending, and what comes back
+
+**Status: built and tested, never used.** Nothing has been sent to anyone. Sending is off until the
+owner turns it on, and even then it only sends messages they've approved one by one.
+
+## What has to be true before a message goes out
+
+Approval is only the first condition. Every one of these is checked again in the moment before each
+message leaves ([the code](../src/filed_in_time/sending.py),
+[the tests](../tests/test_sending.py)):
+
+| | |
+|---|---|
+| It's approved | For this exact text and address, and it still passes [every check](review.md#what-approval-means) |
+| It hasn't gone out | One message to an organization, and at most one reminder, three weeks later or more |
+| They haven't answered | Any reply ends our outreach, by email or otherwise. An out-of-office note doesn't count |
+| They haven't asked us to stop | That covers the organization and the address, for good |
+| The address works | One that bounces, or that the mail server refuses for good, is never tried again |
+| It's still true | Every group in the message has to stand the same way in the newest IRS files, and those can't be older than 45 days |
+| It isn't too late | The first deadline it mentions is still ahead |
+| Not too many have failed | If 3 or more messages don't arrive, and that's over 1 in 20, everything stops until the owner has looked |
+
+An answer to someone who wrote to us is a different thing. It needs approval like the rest, and can
+only go to the address that wrote.
+
+**If the connection breaks mid-send**, nobody can know whether that message went out. So it's marked
+before it leaves, and never sent again on its own. The review page asks the owner to look in the
+Sent folder. The database itself refuses to record a second send of the same draft.
+
+## Setting it up
+
+It uses ordinary SMTP and IMAP, so most providers work. What you need:
+
+1. **A mailbox used only for this.** Everyone you write to will see its address. The program looks
+   for replies in it, and opens only mail that answers one of your messages or comes from an address
+   you wrote to.
+2. **A name and postal address you're happy to put on every message.** A
+   [registered PO box counts](https://www.law.cornell.edu/cfr/text/16/316.2). The review page asks
+   for these.
+3. **A password that mail programs can use.** With Gmail, that's an
+   [app password](https://support.google.com/mail/answer/185833). Microsoft is
+   [phasing passwords out](https://techcommunity.microsoft.com/blog/Exchange/updated-exchange-online-smtp-auth-basic-authentication-deprecation-timeline/4489835),
+   so its mailboxes may not work.
+
+If the address is on your own domain, set up SPF, DKIM and DMARC with your provider first. Without
+them, many messages will land in spam.
+
+Then create `data/mail.toml`, which git ignores:
+
+```toml
+from_address = "hello@project.example"
+smtp_host = "smtp.project.example"
+smtp_port = 465          # or 587. Both are encrypted, and nothing else is accepted
+user = "hello@project.example"
+imap_host = "imap.project.example"
+daily_limit = 20
+enabled = false          # change to true when you're ready to send
+```
+
+The password doesn't go in there. The program asks for it, or reads it from
+`FILED_IN_TIME_MAIL_PASSWORD`. A name or address that could pass for the IRS or another government
+office is refused.
+
+## Sending
+
+```bash
+filed-in-time fetch
+```
+
+```bash
+filed-in-time send
+```
+
+The second command only looks. It lists what can go out and why anything else has to wait. This one
+sends, half a minute apart, up to the daily limit:
+
+```bash
+filed-in-time send --now
+```
+
+Messages for a web form are for you to paste in and send. Then press "I've sent this myself" on the
+review page, so the same rules apply to them.
+
+After three weeks, this drafts one reminder to each parent organization that hasn't answered.
+`research --remind` does the same for single groups. You approve reminders like everything else:
+
+```bash
+filed-in-time parents --remind
+```
+
+## Reading replies
+
+```bash
+filed-in-time replies
+```
+
+This reads the mailbox without changing it, and fixed rules handle what's clear. A message that says
+"stop", in any of the usual ways, takes effect at once. So does a failed delivery. No model and no
+person is needed for either, and when in doubt the rule stops writing.
+
+Everything else waits on the review page under Replies. There you say what it is, pick texts for an
+answer, and approve the result like any other draft. If someone calls, or answers a web form from
+another address, record that on the page of the message they got.
+
+Claude can do the first pass:
+
+```bash
+filed-in-time replies --ask-claude
+```
+
+It sees one reply at a time, without the copy of our message or the address it came from. From fixed
+lists, it picks what kind of reply it is and which texts fit. It has no tools. It also writes a short
+summary for the owner, which never goes into a message. That should cost a cent or two for each
+reply, and `--budget` caps it. Anthropic keeps requests to this model for 30 days.
+
+## What an answer can say
+
+Answers are put together from
+[twelve short texts](../src/filed_in_time/reviewed_answers.toml) and the
+[filing steps](../src/filed_in_time/filing_instructions.txt). Each says which irs.gov pages it was
+checked against, and a test fails if the wording changes without a new check. When someone asks
+something no text covers, the draft has a gap in it, and can't be approved until the owner fills it.
+
+`filed-in-time replies --totals` prints how many replies there were of each kind, and names no one.

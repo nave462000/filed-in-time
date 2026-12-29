@@ -12,15 +12,19 @@ import re
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from filed_in_time import messages
+from filed_in_time.claude import MODEL, Reply
+from filed_in_time.deadlines import Month
 from filed_in_time.messages import Message, Sender
-from filed_in_time.research import MODEL, Reply, Target, claims
+from filed_in_time.research import Target, claims
+from filed_in_time.risk import Status
 
-_VERSION = 1
-_SCHEMA = """
+_STEPS = (
+    """
 CREATE TABLE drafts (
     id           INTEGER PRIMARY KEY,
     key          TEXT NOT NULL UNIQUE,  -- "parent:0042" or "group:000000001"
@@ -90,7 +94,89 @@ CREATE TABLE hand_checks (              -- a person's verdict after reading the 
     note       TEXT NOT NULL,
     checked_on TEXT NOT NULL
 ) STRICT;
-"""
+""",
+    """
+CREATE TABLE subjects (                 -- the groups each draft is about, as it describes them
+    draft_key  TEXT NOT NULL,
+    ein        TEXT NOT NULL,
+    last_filed TEXT NOT NULL,           -- YYYY-MM
+    PRIMARY KEY (draft_key, ein)
+) STRICT;
+
+CREATE TABLE standings (                -- where those groups stand in the newest IRS files
+    ein        TEXT PRIMARY KEY,
+    status     TEXT NOT NULL,
+    last_filed TEXT NOT NULL,           -- YYYY-MM
+    as_of      TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE sends (                    -- every message that went out, or may have
+    id           INTEGER PRIMARY KEY,
+    draft_key    TEXT NOT NULL,
+    organization TEXT NOT NULL,         -- the key without ":reminder"
+    address      TEXT NOT NULL,
+    fingerprint  TEXT NOT NULL,
+    message_id   TEXT NOT NULL UNIQUE,
+    method       TEXT NOT NULL CHECK (method IN ('email', 'by hand')),
+    state        TEXT NOT NULL CHECK (state IN ('started', 'sent', 'refused')),
+    note         TEXT NOT NULL,
+    started_at   TEXT NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX nothing_is_sent_twice ON sends (draft_key) WHERE state != 'refused';
+CREATE TRIGGER sends_are_never_deleted BEFORE DELETE ON sends
+    BEGIN SELECT RAISE(ABORT, 'the record of a message can''t be deleted'); END;
+CREATE TRIGGER a_finished_send_never_changes BEFORE UPDATE ON sends WHEN OLD.state != 'started'
+    BEGIN SELECT RAISE(ABORT, 'the record of a finished message can''t be changed'); END;
+
+CREATE TRIGGER what_was_sent_never_changes BEFORE UPDATE OF address, subject, body ON drafts
+    WHEN EXISTS (SELECT 1 FROM sends WHERE draft_key = OLD.key AND state != 'refused')
+    BEGIN SELECT RAISE(ABORT, 'this has gone out, so its text is kept as it was'); END;
+CREATE TRIGGER what_was_sent_is_never_deleted BEFORE DELETE ON drafts
+    WHEN EXISTS (SELECT 1 FROM sends WHERE draft_key = OLD.key AND state != 'refused')
+    BEGIN SELECT RAISE(ABORT, 'this has gone out, so its text is kept as it was'); END;
+
+CREATE TABLE do_not_contact (           -- for good
+    id           INTEGER PRIMARY KEY,
+    organization TEXT NOT NULL,
+    address      TEXT NOT NULL,         -- in lower case
+    reason       TEXT NOT NULL,
+    added_at     TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER do_not_contact_is_for_good BEFORE DELETE ON do_not_contact
+    BEGIN SELECT RAISE(ABORT, 'nobody is ever taken off this list'); END;
+CREATE TRIGGER do_not_contact_never_changes BEFORE UPDATE ON do_not_contact
+    BEGIN SELECT RAISE(ABORT, 'this list is only ever added to'); END;
+
+CREATE TABLE replies (
+    id           INTEGER PRIMARY KEY,
+    message_id   TEXT NOT NULL UNIQUE,  -- the reply's own
+    organization TEXT NOT NULL,
+    from_address TEXT NOT NULL,
+    received_at  TEXT NOT NULL,
+    subject      TEXT NOT NULL,
+    body         TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    summary      TEXT NOT NULL,
+    done         INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+-- Sorting replies costs money too, so a call no longer has to be about a group in the sample.
+CREATE TABLE every_call (
+    id          INTEGER PRIMARY KEY,
+    about       TEXT NOT NULL,
+    called_at   TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    stop_reason TEXT NOT NULL,
+    usage       TEXT NOT NULL,          -- JSON
+    cost_usd    REAL NOT NULL,
+    request_id  TEXT NOT NULL
+) STRICT;
+INSERT INTO every_call SELECT * FROM calls;
+DROP TABLE calls;
+ALTER TABLE every_call RENAME TO calls;
+""",
+)
+"""The database layout, one step for each version. Opening an older file adds what it's missing."""
 
 
 class StoreError(Exception):
@@ -112,6 +198,72 @@ class Evidence(NamedTuple):
     page_check: str = ""
 
 
+REMINDER = ":reminder"
+"""Ends the key of a reminder. The rest is the key of the first message."""
+
+ANSWER = "answer:"
+"""Starts the key of an answer, which goes on with the organization's key and the reply's number."""
+
+
+class Kind(StrEnum):
+    """What a reply turned out to be."""
+
+    UNSORTED = "needs reading"
+    STOP = "asked us to stop"
+    QUESTION = "has a question"
+    WILL_FILE = "will take care of it"
+    FILED = "already filed"
+    CLOSED = "has closed"
+    WRONG = "wrong person"
+    DOUBTS = "doubts it's real"
+    UPSET = "unhappy with us"
+    OTHER = "something else"
+    AUTOMATIC = "automatic reply"
+    BOUNCED = "didn't arrive"
+
+
+class Subject(NamedTuple):
+    """A group a draft is about, and the last filing the draft gives for it."""
+
+    ein: str
+    last_filed: Month
+
+
+class Standing(NamedTuple):
+    """What the newest IRS files say about a group."""
+
+    status: str
+    last_filed: Month
+    as_of: dt.date
+
+
+class Sent(NamedTuple):
+    """A message that went out, or may have."""
+
+    draft_key: str
+    organization: str
+    address: str
+    message_id: str
+    method: str
+    state: str
+    """"started" means the connection broke and nobody knows. It's never sent again by itself."""
+    note: str
+    started_at: dt.datetime
+
+
+class SavedReply(NamedTuple):
+    id: int
+    message_id: str
+    organization: str
+    from_address: str
+    received_at: dt.datetime
+    subject: str
+    body: str
+    kind: Kind
+    summary: str
+    done: bool
+
+
 class Draft(NamedTuple):
     key: str
     organization: str
@@ -123,6 +275,28 @@ class Draft(NamedTuple):
     due: dt.date
     evidence: tuple[Evidence, ...] = ()
     edited: bool = False
+    subjects: tuple[Subject, ...] = ()
+
+    @property
+    def organization_key(self) -> str:
+        """The same for a first message, its reminder and any answers."""
+        if self.is_answer:
+            return self.key.removeprefix(ANSWER).rpartition(":")[0]
+        return self.key.removesuffix(REMINDER)
+
+    @property
+    def is_answer(self) -> bool:
+        """Whether it answers someone who wrote to us, so it isn't outreach."""
+        return self.key.startswith(ANSWER)
+
+    @property
+    def reply_number(self) -> int:
+        """For an answer, the number of the reply it answers."""
+        return int(self.key.rpartition(":")[2])
+
+    @property
+    def is_reminder(self) -> bool:
+        return self.key.endswith(REMINDER)
 
     @property
     def fingerprint(self) -> str:
@@ -189,10 +363,10 @@ def open_store(data_dir: Path) -> Iterator[Store]:
         connection.execute("PRAGMA foreign_keys = ON")
         (version,) = connection.execute("PRAGMA user_version").fetchone()
         (tables,) = connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
-        if not tables:
-            connection.executescript(f"{_SCHEMA} PRAGMA user_version = {_VERSION};")
-        elif version != _VERSION:
+        if (tables and not version) or version > len(_STEPS):
             raise StoreError(f"{path} was made by another version of this program. Move it aside")
+        for number, step in enumerate(_STEPS[version:], version + 1):
+            connection.executescript(f"BEGIN; {step} PRAGMA user_version = {number}; COMMIT;")
         with connection:
             yield Store(connection)
     finally:
@@ -205,15 +379,17 @@ class Store:
 
     # Drafts
 
-    def save(self, drafts: Iterable[Draft]) -> int:
+    def save(self, drafts: Iterable[Draft], replace: bool = False) -> int:
         """Add drafts, replacing earlier ones. Returns how many it left alone.
 
-        A draft the owner has edited or decided on is never overwritten.
+        A draft the owner has edited or decided on is overwritten only if they ask for that with
+        `replace`, and one that has been sent never is.
         """
         kept = 0
         for draft in drafts:
             earlier = self.draft(draft.key)
-            if earlier and (earlier.edited or self.decision(earlier)):
+            theirs = earlier and (earlier.edited or self.decision(earlier))
+            if self.sent(draft.key) or (theirs and not replace):
                 kept += 1
                 continue
             self._connection.execute("DELETE FROM drafts WHERE key = ?", (draft.key,))
@@ -231,6 +407,11 @@ class Store:
                     draft.as_of.isoformat(),
                     draft.due.isoformat(),
                 ),
+            )
+            self._connection.execute("DELETE FROM subjects WHERE draft_key = ?", (draft.key,))
+            self._connection.executemany(
+                "INSERT INTO subjects (draft_key, ein, last_filed) VALUES (?, ?, ?)",
+                [(draft.key, subject.ein, str(subject.last_filed)) for subject in draft.subjects],
             )
             self._connection.executemany(
                 "INSERT INTO evidence (draft_id, claim, source_url, checked_on, quote, dated, "
@@ -283,10 +464,18 @@ class Store:
                 for item in evidence
             ),
             edited=bool(row["edited"]),
+            subjects=tuple(
+                Subject(subject["ein"], _month(subject["last_filed"]))
+                for subject in self._connection.execute(
+                    "SELECT * FROM subjects WHERE draft_key = ? ORDER BY ein", (row["key"],)
+                )
+            ),
         )
 
     def edit(self, key: str, address: str, message: Message) -> None:
         """Save the owner's own wording. An approval of the old wording no longer applies."""
+        if self.sent(key):
+            raise ApprovalError("This has gone out, so its text is kept as it was.")
         self._connection.execute(
             "UPDATE drafts SET address = ?, subject = ?, body = ?, edited = 1 WHERE key = ?",
             (address, message.subject, message.body, key),
@@ -296,8 +485,8 @@ class Store:
         """Fill in the sender wherever a draft is still missing one."""
         for blank, value in zip(messages.UNKNOWN_SENDER, sender, strict=True):
             self._connection.execute(
-                "UPDATE drafts SET body = replace(body, ?, ?)",
-                (blank, value),
+                "UPDATE drafts SET body = replace(body, ?, ?) WHERE instr(body, ?)",
+                (blank, value, blank),
             )
 
     # Decisions
@@ -336,15 +525,170 @@ class Store:
         decided_at = dt.datetime.fromisoformat(row["decided_at"])
         return Decision(row["verdict"], row["reason"], decided_at)
 
-    def approved(self) -> list[Draft]:
-        """The only drafts that may ever be sent: approved exactly as they are, and still sound."""
-        return [
-            draft
-            for draft in self.drafts()
-            if (decision := self.decision(draft))
+    def is_approved(self, draft: Draft) -> bool:
+        """Whether the owner approved this draft exactly as it stands, and it's still sound."""
+        decision = self.decision(draft)
+        return (
+            decision is not None
             and decision.verdict == "approved"
+            and draft == self.draft(draft.key)
             and not draft.problems()
-        ]
+        )
+
+    def approved(self) -> list[Draft]:
+        """The only drafts that may ever be sent."""
+        return [draft for draft in self.drafts() if self.is_approved(draft)]
+
+    # Sending
+
+    def start_send(self, draft: Draft, message_id: str, method: str = "email") -> None:
+        """Record that a message is about to go out, and save that before it does.
+
+        If anything fails after this, the record stays, and the message can't be sent again.
+        """
+        self._connection.execute(
+            "INSERT INTO sends (draft_key, organization, address, fingerprint, message_id, method, "
+            "state, note, started_at) VALUES (?, ?, ?, ?, ?, ?, 'started', '', ?)",
+            (
+                draft.key,
+                draft.organization_key,
+                draft.address,
+                draft.fingerprint,
+                message_id,
+                method,
+                _now(),
+            ),
+        )
+        self._connection.commit()
+
+    def finish_send(self, message_id: str, state: str, note: str = "") -> None:
+        self._connection.execute(
+            "UPDATE sends SET state = ?, note = ? WHERE message_id = ?", (state, note, message_id)
+        )
+        self._connection.commit()
+
+    def sends(self) -> list[Sent]:
+        return [_sent(row) for row in self._connection.execute("SELECT * FROM sends ORDER BY id")]
+
+    def sent(self, draft_key: str) -> Sent | None:
+        """The send of this draft that went out, or may have."""
+        rows = self._connection.execute(
+            "SELECT * FROM sends WHERE draft_key = ? AND state != 'refused'", (draft_key,)
+        )
+        return next(map(_sent, rows), None)
+
+    def never_contact(self, organization: str, address: str, reason: str) -> None:
+        """Leave an organization, an address or both alone, for good."""
+        entry = (organization, address.lower(), reason)
+        self._connection.execute(
+            "INSERT INTO do_not_contact (organization, address, reason, added_at) "
+            "SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM do_not_contact "
+            "WHERE organization = ?1 AND address = ?2 AND reason = ?3)",
+            (*entry, _now()),
+        )
+        self._connection.commit()
+
+    def why_never(self, organization: str, address: str) -> str:
+        """Why this organization or address must be left alone. Blank if it needn't be."""
+        row = self._connection.execute(
+            "SELECT reason FROM do_not_contact WHERE organization = ? OR address = ? LIMIT 1",
+            (organization, address.lower()),
+        ).fetchone()
+        return row["reason"] if row else ""
+
+    def subjects(self) -> set[str]:
+        """The EIN of every group that a draft is about or that we've researched."""
+        rows = self._connection.execute("SELECT ein FROM subjects UNION SELECT ein FROM findings")
+        return {row["ein"] for row in rows}
+
+    def save_standings(self, standings: dict[str, Standing]) -> None:
+        self._connection.executemany(
+            "INSERT OR REPLACE INTO standings (ein, status, last_filed, as_of) VALUES (?, ?, ?, ?)",
+            [
+                (ein, standing.status, str(standing.last_filed), standing.as_of.isoformat())
+                for ein, standing in standings.items()
+            ],
+        )
+        self._connection.commit()
+
+    def out_of_date(self, draft_key: str, newest: dt.date) -> int:
+        """How many groups in a draft no longer stand the way it says, going by the newest files."""
+        row = self._connection.execute(
+            "SELECT count(*) AS changed FROM subjects LEFT JOIN standings USING (ein) "
+            "WHERE draft_key = ? AND NOT coalesce(standings.status = ? "
+            "AND standings.last_filed = subjects.last_filed AND standings.as_of >= ?, 0)",
+            (draft_key, Status.AT_RISK, newest.isoformat()),
+        ).fetchone()
+        return int(row["changed"])
+
+    def standings(self) -> dict[str, Standing]:
+        return {
+            row["ein"]: Standing(
+                row["status"], _month(row["last_filed"]), dt.date.fromisoformat(row["as_of"])
+            )
+            for row in self._connection.execute("SELECT * FROM standings")
+        }
+
+    # Replies
+
+    def save_reply(
+        self,
+        message_id: str,
+        organization: str,
+        from_address: str,
+        received_at: dt.datetime,
+        subject: str,
+        body: str,
+        kind: Kind,
+        done: bool = False,
+    ) -> bool:
+        """Keep a reply. Returns whether it's new."""
+        saved = self._connection.execute(
+            "INSERT OR IGNORE INTO replies (message_id, organization, from_address, received_at, "
+            "subject, body, kind, summary, done) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?)",
+            (
+                message_id,
+                organization,
+                from_address,
+                received_at.isoformat(),
+                subject,
+                body,
+                kind,
+                done,
+            ),
+        )
+        self._connection.commit()
+        return saved.rowcount > 0
+
+    def sort_reply(self, number: int, kind: Kind, summary: str = "") -> None:
+        """Say what a reply is. A blank summary leaves the one it has."""
+        self._connection.execute(
+            "UPDATE replies SET kind = ?, summary = iif(? = '', summary, ?) WHERE id = ?",
+            (kind, summary, summary, number),
+        )
+        self._connection.commit()
+
+    def finish_reply(self, number: int) -> None:
+        self._connection.execute("UPDATE replies SET done = 1 WHERE id = ?", (number,))
+        self._connection.commit()
+
+    def replies(self) -> list[SavedReply]:
+        """Every reply, the newest first."""
+        rows = self._connection.execute("SELECT * FROM replies ORDER BY received_at DESC, id DESC")
+        return [_reply(row) for row in rows]
+
+    def reply(self, number: int) -> SavedReply | None:
+        rows = self._connection.execute("SELECT * FROM replies WHERE id = ?", (number,))
+        return next(map(_reply, rows), None)
+
+    def has_answered(self, organization: str) -> bool:
+        """Whether a person there has written back or been in touch some other way."""
+        return any(
+            self._connection.execute(
+                "SELECT 1 FROM replies WHERE organization = ? AND kind NOT IN (?, ?) LIMIT 1",
+                (organization, Kind.AUTOMATIC, Kind.BOUNCED),
+            )
+        )
 
     # Research
 
@@ -358,13 +702,13 @@ class Store:
         rows = self._connection.execute("SELECT target FROM sample ORDER BY position")
         return [Target.from_json(row["target"]) for row in rows]
 
-    def record_call(self, target: Target, reply: Reply) -> None:
+    def record_call(self, about: str, reply: Reply) -> None:
         """Log a call to Claude and save at once, so money spent is never forgotten."""
         self._connection.execute(
-            "INSERT INTO calls (ein, called_at, model, stop_reason, usage, cost_usd, request_id) "
+            "INSERT INTO calls (about, called_at, model, stop_reason, usage, cost_usd, request_id) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
-                target.ein,
+                about,
                 _now(),
                 MODEL,
                 reply.stop_reason,
@@ -376,10 +720,16 @@ class Store:
         self._connection.commit()
 
     def costs(self) -> list[float]:
-        return [row["cost_usd"] for row in self._connection.execute("SELECT cost_usd FROM calls")]
+        """What each call made to research a group has cost."""
+        rows = self._connection.execute(
+            "SELECT cost_usd FROM calls WHERE about IN (SELECT ein FROM sample)"
+        )
+        return [row["cost_usd"] for row in rows]
 
     def spent(self) -> float:
-        return sum(self.costs())
+        """Everything ever spent, on research and on sorting replies."""
+        row = self._connection.execute("SELECT total(cost_usd) AS spent FROM calls").fetchone()
+        return float(row["spent"])
 
     def save_finding(
         self, target: Target, answer: dict[str, Any], page_checks: dict[str, Any]
@@ -421,6 +771,38 @@ class Store:
             )
             for row in rows
         ]
+
+
+def _sent(row: sqlite3.Row) -> Sent:
+    return Sent(
+        row["draft_key"],
+        row["organization"],
+        row["address"],
+        row["message_id"],
+        row["method"],
+        row["state"],
+        row["note"],
+        dt.datetime.fromisoformat(row["started_at"]),
+    )
+
+
+def _reply(row: sqlite3.Row) -> SavedReply:
+    return SavedReply(
+        row["id"],
+        row["message_id"],
+        row["organization"],
+        row["from_address"],
+        dt.datetime.fromisoformat(row["received_at"]),
+        row["subject"],
+        row["body"],
+        Kind(row["kind"]),
+        row["summary"],
+        bool(row["done"]),
+    )
+
+
+def _month(text: str) -> Month:
+    return Month(int(text[:4]), int(text[5:]))
 
 
 def _now() -> str:

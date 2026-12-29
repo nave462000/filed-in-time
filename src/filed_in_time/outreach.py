@@ -10,13 +10,15 @@ from __future__ import annotations
 import datetime as dt
 import tomllib
 import urllib.parse
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
 from filed_in_time import messages, survey
 from filed_in_time.messages import Sender
 from filed_in_time.parents import Ranking
-from filed_in_time.store import Draft, Evidence, Finding
+from filed_in_time.risk import Status
+from filed_in_time.store import REMINDER, Draft, Evidence, Finding, Standing, Subject
 
 
 class NotesError(Exception):
@@ -64,41 +66,78 @@ def _notes(entry: dict[str, object]) -> ParentNotes:
     return notes
 
 
-def draft_parents(ranking: Ranking, researched: list[ParentNotes], sender: Sender) -> list[Draft]:
-    """Write one email for each researched parent that still has a chapter at risk."""
-    parents = {parent.group_number: parent for parent in ranking.parents}
-    return [
-        Draft(
-            key=f"parent:{notes.group_number}",
-            organization=notes.name,
-            recipient=notes.recipient,
-            channel=notes.channel,
-            address=notes.address,
-            message=messages.to_parent(
-                parents[notes.group_number],
-                notes.name,
-                notes.chapters,
-                notes.who_files,
-                sender,
-                ranking.as_of,
-                notes.note,
-            ),
-            as_of=ranking.as_of,
-            due=min(chapter.due for chapter in parents[notes.group_number].at_risk),
-            evidence=notes.evidence,
+def draft_parents(
+    ranking: Ranking,
+    researched: list[ParentNotes],
+    sender: Sender,
+    first_sent: Mapping[str, dt.date] | None = None,
+) -> list[Draft]:
+    """Write one email for each researched parent that still has a chapter at risk.
+
+    Given `first_sent`, the days on which some were first written to, write reminders to those.
+    """
+    parents = {f"parent:{parent.group_number}": parent for parent in ranking.parents}
+    drafts = []
+    for notes in researched:
+        key = f"parent:{notes.group_number}"
+        if key not in parents or (first_sent is not None and key not in first_sent):
+            continue
+        parent, day = parents[key], first_sent[key] if first_sent is not None else None
+        drafts.append(
+            Draft(
+                key=key + REMINDER if day else key,
+                organization=notes.name,
+                recipient=notes.recipient,
+                channel=notes.channel,
+                address=notes.address,
+                message=messages.to_parent(
+                    parent,
+                    notes.name,
+                    notes.chapters,
+                    notes.who_files,
+                    sender,
+                    ranking.as_of,
+                    notes.note,
+                    day,
+                ),
+                as_of=ranking.as_of,
+                due=min(chapter.due for chapter in parent.at_risk),
+                evidence=notes.evidence,
+                subjects=tuple(
+                    Subject(chapter.group.ein, chapter.last_filed) for chapter in parent.at_risk
+                ),
+            )
         )
-        for notes in researched
-        if notes.group_number in parents
-    ]
+    return drafts
 
 
-def draft_groups(findings: list[Finding], sender: Sender) -> list[Draft]:
-    """Write one message for each group with a usable email address or web form."""
+def draft_groups(
+    findings: list[Finding],
+    sender: Sender,
+    standings: Mapping[str, Standing],
+    first_sent: Mapping[str, dt.date] | None = None,
+) -> list[Draft]:
+    """Write one message for each group with a usable email address or web form.
+
+    `standings` say where each group stands in the newest IRS files. One that has filed since it
+    was researched gets no message. Given `first_sent`, write reminders, as for parents.
+    """
     drafts = []
     for finding in findings:
         target, contact = finding.target, finding.answer["contact"]
         if not survey.is_usable(finding.answer) or contact["kind"] not in ("email", "web form"):
             continue
+        standing = standings.get(target.ein)
+        if not standing or (standing.status, standing.last_filed) != (
+            Status.AT_RISK,
+            target.last_filed,
+        ):
+            continue
+        target = target._replace(as_of=standing.as_of)
+        key = f"group:{target.ein}"
+        if first_sent is not None and key not in first_sent:
+            continue
+        day = first_sent[key] if first_sent is not None else None
         name = " ".join((finding.answer["name"] or messages.tidy_name(target.name)).split())
         host = urllib.parse.urlsplit(contact["evidence"]["url"]).hostname or "its website"
         # The contact comes last among the claims. What matters is whether it's on the page itself.
@@ -106,15 +145,16 @@ def draft_groups(findings: list[Finding], sender: Sender) -> list[Draft]:
         evidence = (*others, last._replace(page_check=finding.page_checks["contact"] or ""))
         drafts.append(
             Draft(
-                key=f"group:{target.ein}",
+                key=key + REMINDER if day else key,
                 organization=name,
                 recipient=contact["reaches"],
                 channel=contact["kind"],
                 address=contact["value"],
-                message=messages.to_group(target, name, host.removeprefix("www."), sender),
+                message=messages.to_group(target, name, host.removeprefix("www."), sender, day),
                 as_of=target.as_of,
                 due=target.due,
                 evidence=evidence,
+                subjects=(Subject(target.ein, target.last_filed),),
             )
         )
     return drafts

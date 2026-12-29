@@ -1,0 +1,108 @@
+# What we can tell someone who writes back: one text for each thing people are likely to raise.
+#
+# Every statement about filing was checked on December 29, 2026 against the irs.gov pages listed
+# with it. Claude may pick which texts fit an email. It can't change them, and nothing it writes
+# goes into a message. Changing this file needs a fresh check: see REVIEWED in answers.py.
+
+[real]
+when = "They doubt that this is genuine, or ask how to check it"
+text = """
+You're right to check, and you don't have to take our word for it. The IRS has a public search page. Look up your group there by name or EIN to see which e-Postcards it has on file: https://www.irs.gov/charities-non-profits/search-for-tax-exempt-organizations
+
+You can also ask the IRS directly, at 877-829-5500."""
+checked_against = [
+    "https://www.irs.gov/charities-non-profits/search-for-tax-exempt-organizations",
+]
+
+[who]
+when = "They ask who we are, why we wrote or where we found their address"
+text = """
+This is a small open-source project. It goes through files the IRS publishes to find groups that are about to lose their status, then looks for a public address where someone can still act on it."""
+checked_against = []
+
+[cost]
+when = "They ask what it costs, or whether we charge"
+text = """
+It's free. Filing Form 990-N on irs.gov costs nothing, and neither does this project."""
+checked_against = [
+    "https://www.irs.gov/charities-non-profits/annual-electronic-notice-form-990-n-for-small-organizations-faqs-how-to-file",
+]
+
+[filed]
+when = "They have already filed, or ask whether their filing went through"
+text = """
+Thank you for filing. The files we use run weeks behind, which is probably why we didn't see it. The IRS doesn't email you to say whether it accepted the form, so it's worth signing in again to check: https://www.irs.gov/990n"""
+checked_against = [
+    "https://www.irs.gov/charities-non-profits/annual-electronic-notice-form-990-n-for-small-organizations-faqs-how-to-file",
+]
+
+[trouble]
+when = "They can't sign in, or the IRS site gives them an error"
+text = """
+The IRS lists fixes for the usual sign-in and website problems here: https://www.irs.gov/charities-non-profits/annual-electronic-notice-form-990-n-for-small-organizations-faqs-how-to-file
+
+If those don't help, call it at 877-829-5500. It says a representative can file the form for you. If the site says your EIN is wrong, call soon: the IRS asks for six weeks to update its records, and you can't file until it has."""
+checked_against = [
+    "https://www.irs.gov/charities-non-profits/annual-electronic-notice-form-990-n-for-small-organizations-faqs-how-to-file",
+    "https://www.irs.gov/charities-non-profits/annual-electronic-filing-requirement-for-small-exempt-organizations-form-990-n-e-postcard",
+]
+
+[file_for_us]
+when = "They ask us to file for them, or offer us their login"
+text = """
+We can't file for you, and nobody outside your group should have its login. The IRS can help by phone, at 877-829-5500. If the website doesn't work for you, it says a representative can file the form for you."""
+checked_against = [
+    "https://www.irs.gov/charities-non-profits/annual-electronic-filing-requirement-for-small-exempt-organizations-form-990-n-e-postcard",
+]
+
+[closed]
+when = "The group has closed or is closing"
+text = """
+If the group has closed, there's a short way to tell the IRS. File one last Form 990-N, and answer yes when it asks whether the group has terminated or gone out of business. That should also stop its letters about missed filings. Your state may have its own steps. The IRS explains all this here: https://www.irs.gov/charities-non-profits/termination-of-an-exempt-organization"""
+checked_against = [
+    "https://www.irs.gov/charities-non-profits/termination-of-an-exempt-organization",
+]
+
+[too_big]
+when = "They take in more than $50,000 a year, or ask which form they need"
+text = """
+Groups that normally take in more than $50,000 a year can't use the e-Postcard. They need Form 990 or 990-EZ, which asks for much more, so it's worth starting early. This IRS page shows which one: https://www.irs.gov/charities-non-profits/form-990-series-which-forms-do-exempt-organizations-file"""
+checked_against = [
+    "https://www.irs.gov/charities-non-profits/form-990-n-e-postcard-organizations-not-permitted-to-file",
+    "https://www.irs.gov/charities-non-profits/form-990-series-which-forms-do-exempt-organizations-file",
+]
+
+[exempt_from_filing]
+when = "They say they don't have to file, for example because they're a church"
+text = """
+Some kinds of groups don't have to file, such as churches. The IRS lists them here: https://www.irs.gov/charities-non-profits/annual-exempt-organization-return-who-must-file
+
+Its files show yours as one that does. If that's wrong, it can tell you how to correct its records, at 877-829-5500."""
+checked_against = [
+    "https://www.irs.gov/charities-non-profits/annual-exempt-organization-return-who-must-file",
+]
+
+[parent_files]
+when = "They say their parent organization files for them"
+text = """
+If your parent organization files a group return that includes your group, that covers you, and you don't file Form 990-N yourself. But the files we use don't show a recent filing for your group, so please ask your parent organization whether you were on its latest one."""
+checked_against = [
+    "https://www.irs.gov/charities-non-profits/annual-electronic-filing-requirement-for-small-exempt-organizations-form-990-n-e-postcard",
+]
+
+[lost]
+when = "The deadline has passed, or they have already lost the status"
+text = """
+A group that has lost its status can apply to get it back, and the IRS explains four ways to do that. The streamlined one is for groups that could have filed Form 990-N or 990-EZ and haven't lost their status before. You'd have 15 months from the IRS's letter, or from the day the group appears on its public list if that's later: https://www.irs.gov/charities-non-profits/charitable-organizations/automatic-revocation-how-to-have-your-tax-exempt-status-reinstated"""
+checked_against = [
+    "https://www.irs.gov/charities-non-profits/charitable-organizations/automatic-revocation-how-to-have-your-tax-exempt-status-reinstated",
+]
+
+[address]
+when = "They want the IRS to have a new address or officer"
+text = """
+Form 990-N asks for the group's mailing address and a principal officer, so filing it gives the IRS the current ones. To change the address sooner, call the IRS at 877-829-5500 or send it Form 8822-B: https://www.irs.gov/charities-non-profits/other-non-profits/change-of-address-exempt-organizations"""
+checked_against = [
+    "https://www.irs.gov/charities-non-profits/information-needed-to-file-e-postcard",
+    "https://www.irs.gov/charities-non-profits/other-non-profits/change-of-address-exempt-organizations",
+]

@@ -1,0 +1,413 @@
+"""What happens to an email someone sends back. It can say anything, so nothing in it is trusted."""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Iterator
+from email.message import EmailMessage
+from pathlib import Path
+
+import anthropic
+import httpx2
+import pytest
+from fake_claude import FakeClaude, final, message
+from test_mail import SENDER, SETTINGS
+from test_messages import write
+from test_store import DRAFT
+
+from filed_in_time import answers, replies
+from filed_in_time.answers import GAP
+from filed_in_time.store import Kind, SavedReply, Store, open_store
+from filed_in_time.survey import BudgetError
+
+SENT = "<1.2.filed-in-time@project.example>"
+OURS = DRAFT.message.body
+QUOTED = "\n".join(f"> {line}" for line in OURS.splitlines())
+
+
+def email(text: str = "", html: str = "", **headers: str) -> bytes:
+    made = EmailMessage()
+    usual = {
+        "From": "Robin Example <robin@chess.example>",
+        "Subject": f"Re: {DRAFT.message.subject}",
+        "Date": "Wed, 06 Jan 2027 09:30:00 -0800",
+        "Message-ID": "<reply-1@chess.example>",
+        "In-Reply-To": SENT,
+    }
+    for name, value in (usual | {k.replace("_", "-"): v for k, v in headers.items()}).items():
+        if value:
+            made[name] = value
+    if text or not html:
+        made.set_content(text)
+    if html:
+        made.set_content(html, subtype="html")
+    return made.as_bytes()
+
+
+def bounce(action: str = "failed", address: str = DRAFT.address) -> bytes:
+    return f"""From: Mail Delivery Subsystem <mailer-daemon@mail.example>
+To: hello@project.example
+Subject: Delivery Status Notification
+Message-ID: <{action}@mail.example>
+Auto-Submitted: auto-replied
+Content-Type: multipart/report; report-type=delivery-status; boundary="b"
+
+--b
+Content-Type: text/plain
+
+Your message wasn't delivered. To unsubscribe from these notices, reply STOP.
+--b
+Content-Type: message/delivery-status
+
+Reporting-MTA: dns; mail.example
+
+Final-Recipient: rfc822; {address}
+Action: {action}
+Status: 5.1.1
+
+--b--
+""".encode()
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[Store]:
+    with open_store(tmp_path) as opened:
+        opened.save([DRAFT])
+        opened.start_send(DRAFT, SENT)
+        opened.finish_send(SENT, "sent")
+        yield opened
+
+
+def collect(store: Store, *emails: bytes) -> dict[str, int]:
+    return dict(replies.collect(store, emails, SETTINGS))
+
+
+def only(store: Store) -> SavedReply:
+    (reply,) = store.replies()
+    return reply
+
+
+# Finding out who it's from
+
+
+def test_keeps_a_reply_with_the_organization_it_belongs_to(store: Store) -> None:
+    assert collect(store, email("What does it cost?")) == {Kind.UNSORTED: 1}
+    reply = only(store)
+    assert reply.organization == DRAFT.key
+    assert reply.from_address == "robin@chess.example", "it was passed on to someone else"
+    assert reply.received_at == dt.datetime(2027, 1, 6, 17, 30, tzinfo=dt.UTC)
+    assert reply.body == "What does it cost?"
+    assert store.has_answered(DRAFT.key)
+
+
+def test_reading_the_mailbox_again_adds_nothing(store: Store) -> None:
+    collect(store, email("Hi"))
+    assert collect(store, email("Hi")) == {}
+    assert len(store.replies()) == 1
+    for _ in range(2):
+        collect(store, bounce())
+    entries = store._connection.execute("SELECT count(*) FROM do_not_contact").fetchone()
+    assert tuple(entries) == (1,)
+
+
+def test_knows_an_address_we_wrote_to_even_without_the_thread(store: Store) -> None:
+    raw = email("New thread", From=DRAFT.address.upper(), In_Reply_To="", Subject="Question")
+    assert collect(store, raw) == {Kind.UNSORTED: 1}
+    assert only(store).organization == DRAFT.key
+
+
+def test_leaves_out_mail_that_is_not_about_a_message_of_ours(store: Store) -> None:
+    stray = email("Buy now", From="shop@shop.example", In_Reply_To="<other@shop.example>")
+    assert collect(store, stray) == {"not about a message of ours": 1}
+    own = email("Hello", From=SETTINGS.from_address)
+    assert collect(store, own) == {}
+    assert store.replies() == []
+
+
+# Requests to stop
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "stop",
+        "STOP.",
+        "Stop please",
+        "Please stop!",
+        "Unsubscribe",
+        "Remove me",
+        "No thanks",
+        "Please take us off your list.",
+        "Hello, please don\N{RIGHT SINGLE QUOTATION MARK}t contact us again. Thanks, Robin",
+        "Quit emailing this address",
+        f"stop\n\nOn Tue, Jan 5, 2027 at 9 AM Pat <hello@project.example>\nwrote:\n{QUOTED}",
+        f"{QUOTED}\n\nstop",
+        f"Stop\n\nFrom: Pat Example\nSent: Tuesday, January 5, 2027\nTo: Robin\n\n{OURS}",
+    ],
+)
+def test_a_request_to_stop_takes_effect_at_once(store: Store, text: str) -> None:
+    assert collect(store, email(text)) == {Kind.STOP: 1}
+    assert store.why_never(DRAFT.key, "anyone@else.example") == "they asked us to stop"
+    assert store.why_never("parent:9999", "robin@chess.example"), "the person who asked, too"
+    assert only(store).done, "nothing left for the owner to do"
+
+
+def test_a_stop_in_the_subject_line_counts(store: Store) -> None:
+    assert collect(store, email("", Subject="stop")) == {Kind.STOP: 1}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Thanks! We'll file this week so this doesn't stop our grant.",
+        "Which form do we need?",
+        f"Is this real?\n\nOn Tue, Jan 5, 2027, Pat Example wrote:\n{QUOTED}",
+        f"Is this real?\n\n-----Original Message-----\nFrom: Pat Example\n\n{OURS}",
+        "Is this real?\n\n"
+        + "\n".join(
+            line[i : i + 72] for line in OURS.splitlines() for i in range(0, len(line), 72)
+        ),
+        "Who is this? "
+        + "We are a small club. " * 20
+        + "\n--\nTo unsubscribe from this group, write to list@chess.example",
+    ],
+)
+def test_our_own_words_quoted_back_are_not_a_request_to_stop(store: Store, text: str) -> None:
+    assert collect(store, email(text)) == {Kind.UNSORTED: 1}
+    assert store.why_never(DRAFT.key, DRAFT.address) == ""
+
+
+@pytest.mark.parametrize("width", [40, 72, 1000])
+def test_finds_what_they_wrote_among_unmarked_copies_of_our_text(width: int) -> None:
+    lines = [line[i : i + width] for line in OURS.splitlines() for i in range(0, len(line), width)]
+    copy = "\n".join(lines)
+    assert replies.new_text(f"Is this real?\n\n{copy}", OURS) == "Is this real?"
+    assert replies.new_text(f"{copy}\n\nIs this real?", OURS) == "Is this real?"
+
+
+def test_a_help_desk_can_ask_us_to_stop(store: Store) -> None:
+    assert collect(store, email("Unsubscribe", Auto_Submitted="auto-generated")) == {Kind.STOP: 1}
+
+
+# Mail nobody wrote
+
+
+def test_a_failed_delivery_retires_the_address_but_is_not_an_answer(store: Store) -> None:
+    assert collect(store, bounce()) == {Kind.BOUNCED: 1}
+    assert store.why_never("", DRAFT.address) == "mail to it came back"
+    assert not store.has_answered(DRAFT.key)
+    assert not only(store).done, "the owner has to look at it"
+
+
+def test_a_late_delivery_is_not_a_failed_one(store: Store) -> None:
+    assert collect(store, bounce("delayed")) == {Kind.AUTOMATIC: 1}
+    assert store.why_never("", DRAFT.address) == ""
+
+
+def test_recognizes_a_failure_from_a_server_that_sends_no_report(store: Store) -> None:
+    raw = email(
+        "No such user", From="MAILER-DAEMON@mail.example", Subject="Undelivered Mail Returned"
+    )
+    assert collect(store, raw) == {Kind.BOUNCED: 1}
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Auto_Submitted": "auto-replied"},
+        {"X_Autoreply": "yes"},
+        {"Precedence": "bulk"},
+        {"Subject": "Automatic reply: 2 Chess League clubs"},
+        {"Subject": "Out of office"},
+    ],
+)
+def test_an_absence_note_is_not_an_answer(store: Store, headers: dict[str, str]) -> None:
+    assert collect(store, email("I'm away until Monday.", **headers)) == {Kind.AUTOMATIC: 1}
+    assert not store.has_answered(DRAFT.key)
+
+
+# Emails that are broken, on purpose or not
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"",
+        b"\xff\xfe\x00garbage",
+        b"From: <<>>\nSubject: =?nope?Q?x?=\nDate: yesterday\nMessage-ID: a b\n\nhi",
+        b"From: x\nContent-Type: text/plain; charset=nonsense\n\n\xff hi",
+        b"From: x\nContent-Type: multipart/mixed\n\nno boundary",
+        b"From: x\nContent-Type: message/delivery-status\n\n",
+        b"Subject: =?utf-8?B?!!!?=\nFrom: =?utf-8?Q?=FF?= <a@b.example>\n\n",
+    ],
+)
+def test_a_broken_email_does_not_stop_the_program(raw: bytes) -> None:
+    parsed = replies.parse(raw)
+    assert parsed.message_id.startswith("<")
+    assert " " not in parsed.message_id
+    assert parsed.received_at.tzinfo is dt.UTC
+
+
+def test_reads_an_html_email_without_the_message_it_quotes() -> None:
+    html = (
+        "<style>p{color:red}</style><p>Is this <b>real</b>?</p><p>Robin</p>"
+        f"<blockquote>{OURS}</blockquote>"
+    )
+    assert replies.parse(email(html=html)).body == "Is this real?\nRobin"
+
+
+def test_attachments_are_not_opened() -> None:
+    made = EmailMessage()
+    made["From"] = "a@b.example"
+    made.add_attachment("secret plans", filename="plans.txt")
+    assert replies.parse(made.as_bytes()).body == ""
+
+
+# Sorting with Claude
+
+
+def sorted_as(kind: Kind, *texts: str, own_words: bool = False) -> dict[str, object]:
+    return {
+        "kind": str(kind),
+        "texts": list(texts),
+        "needs_own_words": own_words,
+        "summary": "Asks about the cost.",
+    }
+
+
+def sort(store: Store, *answered: dict[str, object], budget: float = 1) -> FakeClaude:
+    claude = FakeClaude(*map(final, answered))
+    replies.sort(claude.client, store, SENDER, budget)
+    return claude
+
+
+def test_drafts_an_answer_from_reviewed_texts_for_the_owner_to_approve(store: Store) -> None:
+    collect(store, email("What does it cost?"))
+    sort(store, sorted_as(Kind.QUESTION, "cost"))
+    reply = only(store)
+    assert (reply.kind, reply.summary) == (Kind.QUESTION, "Asks about the cost.")
+    answer = store.draft(f"answer:{DRAFT.key}:{reply.id}")
+    assert answer
+    assert answer.address == "robin@chess.example"
+    assert answers.TEXTS["cost"].text in answer.message.body
+    assert "Asks about the cost." not in answer.message.body, "Claude's own words stay out"
+    assert answer.problems() == []
+    assert store.decision(answer) is None
+
+
+def test_what_no_text_covers_is_left_to_the_owner(store: Store) -> None:
+    collect(store, email("Can you send a spreadsheet?"))
+    sort(store, sorted_as(Kind.QUESTION, own_words=True))
+    answer = store.draft(f"answer:{DRAFT.key}:{only(store).id}")
+    assert answer
+    assert GAP in answer.message.body
+    assert answer.problems()
+
+
+def test_no_answer_when_none_is_needed(store: Store) -> None:
+    collect(store, email("Thanks, I'll pass this on."))
+    sort(store, sorted_as(Kind.WILL_FILE))
+    assert only(store).kind is Kind.WILL_FILE
+    assert len(store.drafts()) == 1
+
+
+def test_a_request_to_stop_in_other_words_also_takes_effect(store: Store) -> None:
+    collect(store, email("We would rather be left in peace."))
+    sort(store, sorted_as(Kind.STOP, "cost"))
+    assert store.why_never(DRAFT.key, "") == "they asked us to stop"
+    assert len(store.drafts()) == 1, "and gets no answer"
+
+
+def test_the_call_can_only_sort_and_sees_no_more_than_it_needs(store: Store) -> None:
+    collect(store, email(f"What does it cost?\n\n{QUOTED}"))
+    (sent,) = sort(store, sorted_as(Kind.QUESTION)).requests
+    assert sent["tools"] == [], "nothing that can send, or do anything else"
+    assert sent["output_config"]["format"]["schema"] == replies.ANSWER_FORMAT
+    question = sent["messages"][0]["content"]
+    assert "What does it cost?" in question
+    assert "robin@chess.example" not in question
+    assert "Postal" not in question
+    assert SENDER.postal_address not in question, "our own message isn't sent back"
+
+
+def test_sorts_each_reply_once(store: Store) -> None:
+    collect(store, email("What does it cost?"))
+    sort(store, sorted_as(Kind.QUESTION))
+    assert not sort(store).requests
+
+
+def test_does_not_pay_again_for_what_is_settled(store: Store) -> None:
+    collect(store, email("Ticket received.", Auto_Submitted="auto-generated"))
+    sort(store, sorted_as(Kind.AUTOMATIC))
+    assert not sort(store).requests, "Claude has seen it"
+    collect(store, email("Never mind", Message_ID="<2@x.example>"))
+    store.finish_reply(max(reply.id for reply in store.replies()))
+    assert not sort(store).requests, "the owner has dealt with it"
+
+
+def test_a_help_desk_receipt_gets_a_second_look(store: Store) -> None:
+    collect(store, email("Robin here. All filed!", Auto_Submitted="auto-generated"))
+    sort(store, sorted_as(Kind.FILED))
+    assert only(store).kind is Kind.FILED
+    assert store.has_answered(DRAFT.key)
+
+
+def test_leaves_unsorted_what_claude_could_not_sort(store: Store) -> None:
+    collect(store, email("What does it cost?"))
+    claude = FakeClaude(message("refusal", ""))
+    assert replies.sort(claude.client, store, SENDER, 1) == {"not sorted": 1}
+    assert only(store).kind is Kind.UNSORTED
+    assert store.spent() > 0
+
+
+def test_stays_within_its_budget(store: Store) -> None:
+    for number in range(4):
+        collect(store, email("What does it cost?", Message_ID=f"<{number}@x.example>"))
+    claude = sort(store, *[sorted_as(Kind.QUESTION)] * 4, budget=0.14)
+    assert len(claude.requests) == 2, "a third could have passed $0.14"
+    assert store.spent() <= 0.14
+
+
+def test_never_passes_what_the_owner_agreed_to(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(replies, "MOST_WITHOUT_ASKING", 0.05)
+    collect(store, email("What does it cost?"))
+    with pytest.raises(BudgetError, match="owner"):
+        sort(store, sorted_as(Kind.QUESTION), budget=10)
+
+
+def test_an_error_is_assumed_to_have_cost_something(store: Store) -> None:
+    collect(store, email("What does it cost?"))
+    broken = anthropic.APIConnectionError(
+        request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    )
+    with pytest.raises(anthropic.APIConnectionError):
+        replies.sort(FakeClaude(broken).client, store, SENDER, 1)
+    assert store.spent() == pytest.approx(replies.RESERVE)
+
+
+# Totals
+
+
+def test_totals_name_no_one(store: Store) -> None:
+    collect(store, email("What does it cost?"), bounce())
+    totals = replies.totals_to_markdown(store)
+    assert "1 first messages and 0 reminders went out." in totals
+    assert "| Needs reading | 1 |" in totals
+    assert "| Didn't arrive | 1 |" in totals
+    assert "chess" not in totals.lower()
+
+
+def test_an_answer_by_phone_ends_the_outreach(store: Store) -> None:
+    replies.heard_another_way(store, DRAFT, stop=False, note="Robin rang")
+    assert store.has_answered(DRAFT.key)
+    assert store.why_never(DRAFT.key, DRAFT.address) == ""
+    replies.heard_another_way(store, DRAFT, stop=True, note="")
+    assert store.why_never(DRAFT.key, "") == "they asked us to stop"
+
+
+def test_the_prompt_offers_exactly_the_reviewed_texts() -> None:
+    for key, text in answers.TEXTS.items():
+        assert f"- {key}: {text.when}" in replies.INSTRUCTIONS
+    assert write().body not in replies.INSTRUCTIONS

@@ -5,25 +5,33 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import getpass
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from filed_in_time import (
     irs,
+    mail,
     messages,
     outreach,
     parents,
+    replies,
     report,
     research,
     review,
+    sending,
     snapshot,
     sources,
     survey,
 )
 from filed_in_time.deadlines import loss_deadline
 from filed_in_time.store import Draft, StoreError, open_store
+
+if TYPE_CHECKING:
+    from anthropic import Anthropic
 
 _EXPECTED = (
     sources.DownloadError,
@@ -32,6 +40,7 @@ _EXPECTED = (
     outreach.NotesError,
     survey.BudgetError,
     StoreError,
+    mail.MailError,
 )
 
 
@@ -59,14 +68,14 @@ def _parser() -> argparse.ArgumentParser:
     fetch.set_defaults(run=_fetch)
 
     totals = commands.add_parser("report", help="print totals. No group is named")
-    _add_date(totals, "--today", dt.datetime.now(tz=dt.UTC).date(), "count from this day")
+    _add_date(totals, "--today", _today(), "count from this day")
     totals.add_argument("--state", default="CA", help="a state to break out (default: CA)")
     totals.set_defaults(run=_report)
 
     ranking = commands.add_parser(
         "parents", help="rank parent organizations by the chapters they're likely to lose"
     )
-    _add_date(ranking, "--today", dt.datetime.now(tz=dt.UTC).date(), "count from this day")
+    _add_date(ranking, "--today", _today(), "count from this day")
     _add_date(
         ranking,
         "--until",
@@ -76,15 +85,13 @@ def _parser() -> argparse.ArgumentParser:
     ranking.add_argument("--top", type=int, default=10, help="how many to show (default: 10)")
     output = ranking.add_mutually_exclusive_group()
     output.add_argument("--totals", action="store_true", help="name no one, so it can be published")
-    output.add_argument(
-        "--draft", action="store_true", help="write an email to each parent in data/parents.toml"
-    )
+    _add_drafting(output, ranking, "write an email to each parent in data/parents.toml")
     ranking.set_defaults(run=_parents)
 
     study = commands.add_parser(
         "research", help="look for a current contact for a random sample of groups, using Claude"
     )
-    _add_date(study, "--today", dt.datetime.now(tz=dt.UTC).date(), "count from this day")
+    _add_date(study, "--today", _today(), "count from this day")
     _add_date(
         study,
         "--due",
@@ -103,9 +110,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     results = study.add_mutually_exclusive_group()
     results.add_argument("--totals", action="store_true", help="only print totals. Names no one")
-    results.add_argument(
-        "--draft", action="store_true", help="only write a message to each group with a contact"
-    )
+    _add_drafting(results, study, "only write a message to each group with a contact")
     study.set_defaults(run=_research)
 
     page = commands.add_parser(
@@ -113,7 +118,50 @@ def _parser() -> argparse.ArgumentParser:
     )
     page.add_argument("--port", type=int, default=8642, help="(default: 8642)")
     page.set_defaults(run=_review)
+
+    post = commands.add_parser(
+        "send", help="list which approved messages may go out now, and why the others can't"
+    )
+    post.add_argument(
+        "--now", action="store_true", help="send them, if data/mail.toml says sending is on"
+    )
+    post.set_defaults(run=_send)
+
+    inbox = commands.add_parser("replies", help="read what people wrote back, and sort it")
+    inbox.add_argument(
+        "--ask-claude",
+        action="store_true",
+        help="let Claude sort what needs judgment, and draft answers from the reviewed texts",
+    )
+    inbox.add_argument(
+        "--budget",
+        type=float,
+        default=1.00,
+        help="with --ask-claude, spend at most this many dollars now (default: 1)",
+    )
+    inbox.add_argument("--totals", action="store_true", help="only print totals. Names no one")
+    inbox.set_defaults(run=_replies)
     return parser
+
+
+def _add_drafting(
+    choice: argparse._MutuallyExclusiveGroup, parser: argparse.ArgumentParser, description: str
+) -> None:
+    choice.add_argument("--draft", action="store_true", help=description)
+    choice.add_argument(
+        "--remind",
+        action="store_true",
+        help="write a reminder instead, to those who haven't answered in three weeks",
+    )
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="start over even on drafts you've edited or decided on. Sent ones always stay",
+    )
+
+
+def _today() -> dt.date:
+    return dt.datetime.now(tz=dt.UTC).date()
 
 
 def _add_date(
@@ -146,59 +194,134 @@ def _report(args: argparse.Namespace) -> None:
 
 
 def _parents(args: argparse.Namespace) -> None:
-    notes = outreach.load_notes(args.data_dir) if args.draft else []
+    drafting = args.draft or args.remind
+    notes = outreach.load_notes(args.data_dir) if drafting else []
     ranking = parents.rank(args.data_dir, args.today, args.until)
     if args.totals:
         print(parents.totals_to_markdown(ranking, args.today, args.until, args.top), end="")
         return
-    if not args.draft:
+    if not drafting:
         print(parents.to_text(ranking, args.top), end="")
         return
-    _save(args.data_dir, outreach.draft_parents(ranking, notes, _sender(args)))
+    with open_store(args.data_dir) as store:
+        first_sent = sending.due_a_reminder(store, args.today) if args.remind else None
+    _save(args, outreach.draft_parents(ranking, notes, _sender(args), first_sent))
 
 
 def _sender(args: argparse.Namespace) -> messages.Sender:
     return messages.load_sender(args.data_dir)
 
 
-def _save(data_dir: Path, drafts: list[Draft]) -> None:
-    with open_store(data_dir) as store:
-        kept = store.save(drafts)
+def _save(args: argparse.Namespace, drafts: list[Draft]) -> None:
+    with open_store(args.data_dir) as store:
+        kept = store.save(drafts, args.replace)
     print(f"{len(drafts) - kept} drafts saved. Read them with: filed-in-time review")
     if kept:
-        print(f"{kept} left alone, because you've edited them or decided on them.")
+        print(f"{kept} left alone, because you've edited, decided on or sent them.")
+
+
+@contextlib.contextmanager
+def _claude() -> Iterator[Anthropic]:
+    """A client for the Claude API. Its errors end the program with a plain message."""
+    try:
+        import anthropic
+    except ImportError:
+        sys.exit('filed-in-time: this needs the Claude SDK. Run: pip install ".[research]"')
+    try:
+        yield anthropic.Anthropic(max_retries=5)
+    except (anthropic.AnthropicError, TypeError) as error:
+        sys.exit(f"filed-in-time: Claude API: {error}")
 
 
 def _research(args: argparse.Namespace) -> None:
-    if args.draft:
+    if args.draft or args.remind:
         with open_store(args.data_dir) as store:
-            findings = store.findings()
-        _save(args.data_dir, outreach.draft_groups(findings, _sender(args)))
+            sending.refresh_standings(args.data_dir, store)
+            first_sent = sending.due_a_reminder(store, args.today) if args.remind else None
+            drafts = outreach.draft_groups(
+                store.findings(), _sender(args), store.standings(), first_sent
+            )
+        _save(args, drafts)
         return
     with open_store(args.data_dir) as store:
         if args.totals:
             print(survey.totals_to_markdown(store), end="")
             return
-        try:
-            import anthropic
-        except ImportError:
-            sys.exit('filed-in-time: this needs the Claude SDK. Run: pip install ".[research]"')
         if not store.sample():
             targets = research.find_targets(args.data_dir, args.today, args.due, args.state)
             store.save_sample(research.draw(targets, args.sample, args.seed))
             print(f"Drew {len(store.sample())} of {len(targets):,} groups, with seed {args.seed}.")
         targets = store.sample()[: args.limit]
-        try:
-            client = anthropic.Anthropic(max_retries=5)
+        with _claude() as client:
             survey.run(client, store, targets, args.today, args.budget)
-        except (anthropic.AnthropicError, TypeError) as error:
-            sys.exit(f"filed-in-time: Claude API: {error}")
+
+
+def _send(args: argparse.Namespace) -> None:
+    today = _today()
+    with open_store(args.data_dir) as store:
+        newest = sending.refresh_standings(args.data_dir, store)
+        outlook = sending.outlook(store, today, newest)
+        print(sending.to_text(outlook), end="")
+        if undecided := sum(store.decision(draft) is None for draft in store.drafts()):
+            print(f"\nStill waiting for your decision: {undecided}. Run: filed-in-time review")
+        if not args.now:
+            print("\nNothing was sent. To send the emails, add --now.")
+            return
+        settings = mail.load_settings(args.data_dir)
+        sender = _sender(args)
+        sending.check_ready(settings, sender)
+        if not outlook.ready:
+            return
+        print()
+        try:
+            with mail.SmtpMailer(settings, _password()) as mailer:
+                sending.send_all(store, mailer, outlook.ready, sender, settings, today, newest)
+        except (mail.RefusedError, OSError) as error:
+            sys.exit(
+                f"filed-in-time: stopped, because of a problem with the mail server: {error}\n"
+                "If a message was on its way, the review page asks you whether it went out."
+            )
+
+
+def _replies(args: argparse.Namespace) -> None:
+    with open_store(args.data_dir) as store:
+        if args.totals:
+            print(replies.totals_to_markdown(store), end="")
+            return
+        sent = [s for s in store.sends() if s.state != "refused" and "@" in s.address]
+        if not sent:
+            print("No email has gone out, so there are no replies to look for.")
+            return
+        settings = mail.load_settings(args.data_dir)
+        since = min(send.started_at for send in sent).date()
+        try:
+            emails = mail.read_answers(settings, _password(), since, {s.address for s in sent})
+        except (mail.READ_ERROR, OSError) as error:
+            sys.exit(f"filed-in-time: couldn't read the mailbox: {error}")
+        print(_counted("new", replies.collect(store, emails, settings)))
+        if args.ask_claude:
+            with _claude() as client:
+                counts = replies.sort(client, store, _sender(args), args.budget)
+            print(_counted("sorted", counts))
+    print("Read them with: filed-in-time review")
+
+
+def _counted(what: str, counts: Mapping[str, int]) -> str:
+    each = ", ".join(f"{count} {name}" for name, count in counts.items())
+    return f"{sum(counts.values())} {what}{': ' + each if each else ''}"
+
+
+def _password() -> str:
+    return os.environ.get(mail.PASSWORD_VARIABLE) or getpass.getpass("Mail password: ")
 
 
 def _review(args: argparse.Namespace) -> None:
-    with open_store(args.data_dir):
-        pass  # Report a problem with the database here, not on the page.
-    server = review.make_server(args.data_dir, args.port)
+    with open_store(args.data_dir) as store:
+        try:
+            newest = sending.refresh_standings(args.data_dir, store)
+        except sources.MissingFileError:
+            newest = None  # Drafts can be read without the IRS files, just not sent.
+    server = review.make_server(args.data_dir, args.port, newest)
     print(f"Open http://127.0.0.1:{server.server_port}/ and press Ctrl+C here when done.")
     with contextlib.suppress(KeyboardInterrupt):
         server.serve_forever()

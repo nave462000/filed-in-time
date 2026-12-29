@@ -49,6 +49,14 @@ def test_an_email_says_who_when_and_as_of_which_date() -> None:
     assert "Pat Example\n1 Example Street, Springfield" in message.body
 
 
+def test_reads_right_for_a_single_chapter() -> None:
+    message = write("chapters", at_risk(1))
+    assert message.subject == "1 Chess League club could lose its tax-exempt status by May 17, 2027"
+    assert "1 Chess League club is on course to lose its federal tax-exempt status" in message.body
+    assert "The club is listed at the end" in message.body
+    assert "We found this club in public IRS files" in message.body
+
+
 def test_counts_each_deadline_when_there_are_several() -> None:
     february = dt.date(2027, 2, 16)
     message = write("chapters", at_risk(1, february), at_risk(2, february), at_risk(3))

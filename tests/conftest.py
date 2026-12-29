@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import shutil
 import zipfile
 from pathlib import Path
@@ -10,9 +11,19 @@ import pytest
 
 from filed_in_time import sources
 
+SENT_AT = "2027-01-05T17:00:00+00:00"
 FIXTURES = Path(__file__).parent / "fixtures"
 CANARY = "CANARY"
 """Marks every made-up officer name and street address. It must never leave the IRS files."""
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> dt.date:
+    """Stop the clock on January 5, 2027, so no test depends on the day it runs."""
+    today = dt.datetime.fromisoformat(SENT_AT).date()
+    monkeypatch.setattr("filed_in_time.store._now", lambda: SENT_AT)
+    monkeypatch.setattr("filed_in_time.cli._today", lambda: today)
+    return today
 
 
 @pytest.fixture

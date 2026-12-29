@@ -13,7 +13,15 @@ from test_messages import AS_OF, write
 
 from filed_in_time import messages
 from filed_in_time.messages import UNKNOWN_SENDER, Message, Sender
-from filed_in_time.store import ApprovalError, Draft, Evidence, Store, StoreError, open_store
+from filed_in_time.store import (
+    _STEPS,
+    ApprovalError,
+    Draft,
+    Evidence,
+    Store,
+    StoreError,
+    open_store,
+)
 
 DRAFT = Draft(
     key="parent:0042",
@@ -165,3 +173,31 @@ def test_refuses_a_database_from_another_version(tmp_path: Path) -> None:
         raw.execute("CREATE TABLE drafts (id INTEGER)")
     with pytest.raises(StoreError, match="another version"), open_store(tmp_path):
         pass
+
+
+def test_upgrades_an_older_database_and_keeps_what_is_in_it(tmp_path: Path) -> None:
+    old = sqlite3.connect(tmp_path / "filed-in-time.sqlite3")
+    old.executescript(f"{_STEPS[0]} PRAGMA user_version = 1;")
+    message = DRAFT.message
+    old.execute(
+        "INSERT INTO drafts (key, organization, recipient, channel, address, subject, body, "
+        "as_of, due) VALUES (?, 'Chess League', 'Desk', 'email', ?, ?, ?, '2026-12-07', ?)",
+        (DRAFT.key, DRAFT.address, message.subject, message.body, MAY.isoformat()),
+    )
+    old.execute(
+        "INSERT INTO decisions (draft_key, verdict, fingerprint, reason, decided_at) "
+        "VALUES (?, 'approved', ?, '', '2026-12-29T00:00:00+00:00')",
+        (DRAFT.key, DRAFT.fingerprint),
+    )
+    old.execute("INSERT INTO sample (ein, position, target) VALUES ('000000001', 0, '{}')")
+    old.execute(
+        "INSERT INTO calls (ein, called_at, model, stop_reason, usage, cost_usd, request_id) "
+        "VALUES ('000000001', '2026-12-29T00:00:00+00:00', 'm', 'end_turn', '{}', 0.25, '')"
+    )
+    old.commit()
+    old.close()
+    for _ in range(2):  # Opening it a second time changes nothing.
+        with open_store(tmp_path) as store:
+            assert [draft.message for draft in store.approved()] == [message]
+            assert store.costs() == [0.25]
+            assert store.spent() == 0.25
