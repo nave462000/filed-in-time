@@ -35,6 +35,8 @@ class _Server:
             threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
 
     def _serve(self, connection: socket.socket) -> None:
+        # Send every line at once. Otherwise each short answer would wait 40 ms for the one before.
+        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
             with self._context.wrap_socket(connection, server_side=True) as secure:
                 self.talk(secure, secure.makefile("rb"))
