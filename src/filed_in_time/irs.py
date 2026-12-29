@@ -1,0 +1,239 @@
+"""Read the IRS's public files, keeping only the columns this project needs.
+
+The files also hold officers' names and home addresses. Those columns are never put into a
+record, so they can't reach a report, a log or a database. For the same reason, errors give
+a line count and never quote a line.
+"""
+
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import io
+import zipfile
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from functools import cache
+from operator import itemgetter
+from pathlib import Path
+from typing import NamedTuple, TypeVar
+
+from filed_in_time.deadlines import Month
+
+_MAX_UNREADABLE = 1 / 10_000
+"""Above this share of bad rows, assume the IRS changed the format and stop."""
+
+_ENCODING = "latin-1"
+
+
+class FormatError(Exception):
+    """A file isn't laid out the way this module expects."""
+
+
+@dataclass
+class RowCount:
+    """How many rows a reader has read, and how many it had to skip."""
+
+    read: int = 0
+    unreadable: int = 0
+
+
+class Filing(NamedTuple):
+    """A group's latest e-Postcard (Form 990-N). The IRS file holds one per group."""
+
+    ein: str
+    tax_year: int
+    year_end: Month
+    terminated: bool
+
+
+class Group(NamedTuple):
+    """A nonprofit on the IRS's list of active ones (the EO Business Master File)."""
+
+    ein: str
+    state: str
+    group_number: str
+    affiliation: str
+    filing_code: str
+    last_return: Month | None
+    """The latest tax year it filed any form for. None if it has never filed."""
+    recognized: int | None
+    """The year the IRS recognized its status."""
+
+    @property
+    def is_chapter(self) -> bool:
+        """Whether it shares a parent organization's group exemption."""
+        return self.affiliation in ("7", "9")
+
+    @property
+    def is_small(self) -> bool:
+        """Whether the IRS expects the e-Postcard from it, not a longer form."""
+        return self.filing_code == "02"
+
+
+class Revocation(NamedTuple):
+    """One automatic loss of status. A group can have several over the years."""
+
+    ein: str
+    listed: dt.date
+    reinstated: bool
+
+
+Record = TypeVar("Record")
+Row = Sequence[str]
+
+
+def read_filings(path: Path, count: RowCount | None = None) -> Iterator[Filing]:
+    """Read the latest e-Postcard of every group that has ever filed one."""
+
+    def make(row: Row) -> Filing:
+        # A name or address with a "|" in it adds a column. The checks on the two flags catch
+        # that when it shifts a column used here; further right it does no harm.
+        if len(row) < 26 or row[3] != "T" or row[4] not in ("T", "F"):
+            raise ValueError
+        return Filing(_ein(row[0]), int(row[1]), _year_end(row[6]), row[4] == "T")
+
+    return _read(_pipe_rows(path), make, path, count)
+
+
+def read_revocations(path: Path, count: RowCount | None = None) -> Iterator[Revocation]:
+    """Read every automatic loss of status since 2010."""
+
+    def make(row: Row) -> Revocation:
+        if len(row) != 12:
+            raise ValueError
+        return Revocation(_ein(row[0]), _revocation_date(row[9]), row[11] != "")
+
+    return _read(_pipe_rows(path), make, path, count)
+
+
+def read_groups(paths: Iterable[Path], count: RowCount | None = None) -> Iterator[Group]:
+    """Read the active list, from the IRS's regional files or an archived monthly copy.
+
+    The archive drops leading zeros and writes "NA" for a blank. Both come out the same here.
+    """
+    for path in paths:
+        yield from _read_group_file(path, count)
+
+
+def _read_group_file(path: Path, count: RowCount | None) -> Iterator[Group]:
+    with path.open(encoding=_ENCODING, newline="") as file:
+        rows = csv.reader(file)
+        header = next(rows, [])
+        missing = [name for name in _GROUP_COLUMNS if name not in header]
+        if missing:
+            raise FormatError(f"{path.name}: no column named {', '.join(missing)}")
+        pick = itemgetter(*map(header.index, _GROUP_COLUMNS))
+        yield from _read(rows, lambda row: _group(*pick(row)), path, count)
+
+
+_GROUP_COLUMNS = (
+    "EIN",
+    "STATE",
+    "GROUP",
+    "AFFILIATION",
+    "FILING_REQ_CD",
+    "TAX_PERIOD",
+    "RULING",
+)
+
+
+def _group(
+    ein: str, state: str, number: str, affiliation: str, code: str, period: str, ruling: str
+) -> Group:
+    return Group(
+        ein=_ein(ein),
+        state=state,
+        group_number=number.zfill(4),
+        affiliation=affiliation,
+        filing_code=code.zfill(2),
+        last_return=_optional_month(period),
+        recognized=_optional_year(ruling),
+    )
+
+
+def _read(
+    rows: Iterable[Row], make: Callable[[Row], Record], path: Path, count: RowCount | None
+) -> Iterator[Record]:
+    read = unreadable = 0
+    for row in rows:
+        try:
+            record = make(row)
+        except (ValueError, IndexError):
+            unreadable += 1
+            continue
+        read += 1
+        yield record
+    if unreadable > read * _MAX_UNREADABLE:
+        raise FormatError(
+            f"{path.name}: {unreadable:,} rows of {read + unreadable:,} are unreadable"
+        )
+    if count is not None:
+        count.read += read
+        count.unreadable += unreadable
+
+
+def _pipe_rows(path: Path) -> Iterator[Row]:
+    """Rows of the one text file inside an IRS zip, read without unpacking it to disk."""
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        if len(names) != 1:
+            raise FormatError(f"{path.name}: expected one file inside, found {len(names)}")
+        with archive.open(names[0]) as raw:
+            for line in io.TextIOWrapper(raw, _ENCODING, newline="\n"):
+                stripped = line.rstrip("\r\n")
+                if stripped:  # The files open and close with blank lines.
+                    yield stripped.split("|")
+
+
+def _ein(text: str) -> str:
+    """An EIN as nine digits. Some files drop its leading zeros."""
+    if not (text.isascii() and text.isdigit() and len(text) <= 9):
+        raise ValueError
+    return text.zfill(9)
+
+
+@cache
+def _year_end(text: str) -> Month:
+    """The month of a date like 12-31-2023."""
+    month, _, year = text.split("-")
+    return _month(int(year), int(month))
+
+
+def _month(year: int, month: int) -> Month:
+    if not (1 <= month <= 12 and 1900 <= year <= 2200):
+        raise ValueError
+    return Month(year, month)
+
+
+_BLANK = ("", "NA", "0", "000000")
+
+
+@cache  # Millions of rows share a few hundred dates.
+def _optional_month(yyyymm: str) -> Month | None:
+    if yyyymm in _BLANK:
+        return None
+    return _month(int(yyyymm[:-2]), int(yyyymm[-2:]))
+
+
+@cache
+def _optional_year(yyyymm: str) -> int | None:
+    """Just the year, because some old recognition dates have 00 for the month."""
+    return None if yyyymm in _BLANK else int(yyyymm[:-2])
+
+
+_MONTH_NAMES = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+
+
+@cache
+def _revocation_date(text: str) -> dt.date:
+    """A date like 15-MAY-2026, corrected for the 2020 extension.
+
+    Forms due from April 1 to July 14, 2020 became due on July 15, but the list still shows
+    the old dates: https://www.irs.gov/charities-non-profits/tax-exempt-organization-search-bulk-data-downloads
+    """
+    day, month, year = text.split("-")
+    date = dt.date(int(year), _MONTH_NAMES.index(month) + 1, int(day))
+    if dt.date(2020, 4, 1) <= date <= dt.date(2020, 7, 14):
+        return dt.date(2020, 7, 15)
+    return date

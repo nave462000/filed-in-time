@@ -1,0 +1,77 @@
+"""When a group that has stopped filing loses its tax-exempt status.
+
+A small nonprofit's yearly form is due on the 15th day of the fifth month after its tax
+year ends. Missing three in a row ends its status automatically, on the third due date.
+
+https://www.irs.gov/charities-non-profits/automatic-revocation-of-exemption
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import NamedTuple
+
+_SATURDAY, _SUNDAY = 5, 6
+
+
+class Month(NamedTuple):
+    """A calendar month, usually the one a tax year ends in. Months sort by date."""
+
+    year: int
+    month: int
+
+    def __str__(self) -> str:
+        return f"{self.year:04d}-{self.month:02d}"
+
+    def plus(self, months: int) -> Month:
+        years, month = divmod(self.month - 1 + months, 12)
+        return Month(self.year + years, month + 1)
+
+
+class Deadline(NamedTuple):
+    """A due date, in the two forms this project needs."""
+
+    listed: dt.date
+    """Always the 15th. The IRS revocation list shows this date, even when it's a Saturday."""
+
+    due: dt.date
+    """The listed date moved past weekends and holidays. The one to tell people."""
+
+
+def filing_deadline(year_end: Month) -> Deadline:
+    """When the form for the tax year ending in this month is due."""
+    due_month = year_end.plus(5)
+    listed = dt.date(due_month.year, due_month.month, 15)
+    return Deadline(listed, _next_business_day(listed))
+
+
+def loss_deadline(last_filed: Month) -> Deadline:
+    """When a group loses its status if it files nothing after the tax year ending then."""
+    return filing_deadline(last_filed.plus(3 * 12))
+
+
+def _next_business_day(day: dt.date) -> dt.date:
+    while day.weekday() in (_SATURDAY, _SUNDAY) or day in _holidays(day.year):
+        day += dt.timedelta(days=1)
+    return day
+
+
+def _holidays(year: int) -> tuple[dt.date, ...]:
+    """The only legal holidays that can move a deadline starting on the 15th.
+
+    Tax deadlines skip legal holidays in the District of Columbia (26 U.S.C. 7503), which
+    adds Emancipation Day to the federal ones.
+    """
+    emancipation_day = dt.date(year, 4, 16)
+    if emancipation_day.weekday() == _SATURDAY:
+        emancipation_day -= dt.timedelta(days=1)
+    elif emancipation_day.weekday() == _SUNDAY:
+        emancipation_day += dt.timedelta(days=1)
+    martin_luther_king_day = _third_monday(year, 1)
+    presidents_day = _third_monday(year, 2)
+    return martin_luther_king_day, presidents_day, emancipation_day
+
+
+def _third_monday(year: int, month: int) -> dt.date:
+    earliest = dt.date(year, month, 15)
+    return earliest + dt.timedelta(days=-earliest.weekday() % 7)
