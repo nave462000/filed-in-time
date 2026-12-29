@@ -51,8 +51,13 @@ class Group(NamedTuple):
     """A nonprofit on the IRS's list of active ones (the EO Business Master File)."""
 
     ein: str
+    name: str
+    chapter: str
+    """The second line of its name, such as "Post 12". Often blank."""
+    city: str
     state: str
     group_number: str
+    """Shared by a parent organization and its chapters. "0000" for a group without a parent."""
     affiliation: str
     filing_code: str
     last_return: Month | None
@@ -64,6 +69,11 @@ class Group(NamedTuple):
     def is_chapter(self) -> bool:
         """Whether it shares a parent organization's group exemption."""
         return self.affiliation in ("7", "9")
+
+    @property
+    def is_parent(self) -> bool:
+        """Whether it holds a group exemption that covers chapters."""
+        return self.affiliation in ("6", "8")
 
     @property
     def is_small(self) -> bool:
@@ -129,6 +139,9 @@ def _read_group_file(path: Path, count: RowCount | None) -> Iterator[Group]:
 
 _GROUP_COLUMNS = (
     "EIN",
+    "NAME",
+    "SORT_NAME",
+    "CITY",
     "STATE",
     "GROUP",
     "AFFILIATION",
@@ -139,10 +152,22 @@ _GROUP_COLUMNS = (
 
 
 def _group(
-    ein: str, state: str, number: str, affiliation: str, code: str, period: str, ruling: str
+    ein: str,
+    name: str,
+    chapter: str,
+    city: str,
+    state: str,
+    number: str,
+    affiliation: str,
+    code: str,
+    period: str,
+    ruling: str,
 ) -> Group:
     return Group(
         ein=_ein(ein),
+        name=name,
+        chapter=chapter,
+        city=city,
         state=state,
         group_number=number.zfill(4),
         affiliation=affiliation,

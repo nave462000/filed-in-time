@@ -9,6 +9,7 @@ https://www.irs.gov/charities-non-profits/automatic-revocation-of-exemption
 from __future__ import annotations
 
 import datetime as dt
+from functools import cache
 from typing import NamedTuple
 
 _SATURDAY, _SUNDAY = 5, 6
@@ -45,6 +46,7 @@ def filing_deadline(year_end: Month) -> Deadline:
     return Deadline(listed, _next_business_day(listed))
 
 
+@cache  # A million filings share a few hundred year ends.
 def loss_deadline(last_filed: Month) -> Deadline:
     """When a group loses its status if it files nothing after the tax year ending then."""
     return filing_deadline(last_filed.plus(3 * 12))

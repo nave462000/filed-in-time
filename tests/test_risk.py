@@ -1,6 +1,7 @@
 import datetime as dt
 
 import pytest
+from made_up import group as make_group
 
 from filed_in_time import risk
 from filed_in_time.deadlines import Month
@@ -8,7 +9,7 @@ from filed_in_time.irs import Filing, Group
 from filed_in_time.risk import Status
 
 LAST_FILING = Filing("000000001", 2023, Month(2023, 12), terminated=False)
-ACTIVE = Group("000000001", "CA", "0000", "3", "02", Month(2023, 12), 2010)
+ACTIVE = make_group(last_return=Month(2023, 12))
 
 
 @pytest.mark.parametrize(

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import datetime as dt
 from enum import StrEnum
+from typing import NamedTuple
 
+from filed_in_time.deadlines import Month
 from filed_in_time.irs import Filing, Group
 
 HORIZON = dt.timedelta(days=365)
@@ -24,6 +26,14 @@ class Status(StrEnum):
     NO_YEARLY_FORM = "not required to file every year"
     CLOSED = "told the IRS it has closed"
     FILED_SINCE = "filed a longer form since"
+
+
+class AtRisk(NamedTuple):
+    """A group on course to lose its status, and when."""
+
+    group: Group
+    last_filed: Month
+    due: dt.date
 
 
 def assess(filing: Filing, group: Group | None) -> Status:

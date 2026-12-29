@@ -1,4 +1,5 @@
 import pytest
+from made_up import group
 
 from filed_in_time import backtest
 from filed_in_time.backtest import Outcome
@@ -6,7 +7,7 @@ from filed_in_time.deadlines import Month
 from filed_in_time.irs import Filing, Group
 
 LAST_FILED = Month(2022, 12)
-SAME = Group("000000001", "CA", "0000", "3", "02", LAST_FILED, 2010)
+SAME = group(last_return=LAST_FILED)
 LONGER_FORM = SAME._replace(last_return=Month(2024, 12))
 OLD_EPOSTCARD = Filing("000000001", 2022, LAST_FILED, terminated=False)
 NEW_EPOSTCARD = Filing("000000001", 2025, Month(2025, 12), terminated=False)

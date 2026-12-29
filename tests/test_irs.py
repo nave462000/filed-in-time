@@ -1,25 +1,12 @@
 import datetime as dt
-import zipfile
 from pathlib import Path
 
 import pytest
 from conftest import CANARY
+from made_up import epostcard, zipped
 
 from filed_in_time import irs, sources
 from filed_in_time.deadlines import Month
-
-
-def zipped(path: Path, text: str) -> Path:
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("data.txt", text.encode("latin-1"))
-    return path
-
-
-def epostcard(ein: str = "000000001", **changes: str) -> str:
-    fields = [ein, "2023", "NAME", "T", "F", "01-01-2023", "12-31-2023", *[""] * 19]
-    for column, value in changes.items():
-        fields[int(column.removeprefix("field_")) - 1] = value
-    return "|".join(fields)
 
 
 def test_reads_epostcards(data_dir: Path) -> None:
@@ -57,7 +44,7 @@ def test_a_changed_layout_stops_the_run_without_quoting_the_row(tmp_path: Path) 
 def test_a_missing_column_stops_the_run(tmp_path: Path) -> None:
     path = tmp_path / "list.csv"
     path.write_text("EIN,NAME\n1,X\n")
-    with pytest.raises(irs.FormatError, match="STATE, GROUP"):
+    with pytest.raises(irs.FormatError, match="SORT_NAME, CITY, STATE"):
         list(irs.read_groups([path]))
 
 
@@ -78,8 +65,8 @@ def test_keeps_a_group_whose_recognition_date_has_no_month(tmp_path: Path) -> No
     """The real list has one like this, and it's a parent organization."""
     path = tmp_path / "list.csv"
     path.write_text(
-        "EIN,STATE,GROUP,AFFILIATION,FILING_REQ_CD,TAX_PERIOD,RULING\n"
-        "000000001,CA,0212,6,01,202605,190900\n"
+        "EIN,NAME,SORT_NAME,CITY,STATE,GROUP,AFFILIATION,FILING_REQ_CD,TAX_PERIOD,RULING\n"
+        "000000001,OLD PARENT,,FRESNO,CA,0212,6,01,202605,190900\n"
     )
     assert [group.recognized for group in irs.read_groups([path])] == [1909]
 
