@@ -197,7 +197,7 @@ def test_if_the_server_refuses_us_the_run_stops_and_blames_no_one(store: Store, 
 
 def test_a_request_to_stop_covers_the_reminder_too(store: Store) -> None:
     ask_to_stop(store, READY.key)
-    assert "asked us to stop" in why(store)
+    assert "asked us to stop. If that's a mistake, correct it on the Replies page." in why(store)
     assert "asked us to stop" in why(store, READY._replace(key=READY.key + REMINDER))
 
 

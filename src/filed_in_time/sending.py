@@ -20,6 +20,7 @@ from filed_in_time.store import (
     BY_HAND,
     MADE_UP,
     REMINDER,
+    THEY_SAID_STOP,
     Draft,
     Kind,
     Sent,
@@ -89,6 +90,8 @@ def reasons_to_wait(
         )
     if why := store.why_never(draft.organization_key, draft.address):
         reasons.append(f"This organization or address must be left alone: {why}.")
+        if why == THEY_SAID_STOP:
+            reasons.append("If that's a mistake, correct it on the Replies page.")
     if sender.name not in draft.message.body or sender.postal_address not in draft.message.body:
         reasons.append("It isn't signed with the name and postal address in data/sender.toml.")
     if draft.is_answer:

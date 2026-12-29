@@ -255,6 +255,9 @@ MADE_UP = "@localhost>"
 """Ends an ID that we gave a message ourselves, because it had none that could be used."""
 
 
+THEY_SAID_STOP = "they asked us to stop"
+
+
 class Kind(StrEnum):
     """What a reply turned out to be."""
 
@@ -740,12 +743,12 @@ class Store:
         that organization, because the same address can serve another one.
         """
         row = self._connection.execute(
-            "SELECT 'they asked us to stop' AS reason FROM replies WHERE kind = ?1 AND ("
+            "SELECT ?4 AS reason FROM replies WHERE kind = ?1 AND ("
             "(organization != '' AND organization = ?2) "
             "OR (from_address != '' AND from_address = ?3) "
             "OR organization IN (SELECT organization FROM sends WHERE same_address(address) = ?3)) "
             "UNION ALL SELECT reason FROM dead_addresses WHERE address = ?3 LIMIT 1",
-            (Kind.STOP, organization, messages.same_address(address)),
+            (Kind.STOP, organization, messages.same_address(address), THEY_SAID_STOP),
         ).fetchone()
         return row["reason"] if row else ""
 
