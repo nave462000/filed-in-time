@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import imaplib
 import smtplib
 import urllib.parse
 from email import message_from_bytes
@@ -222,11 +223,20 @@ def test_one_email_the_server_will_not_give_does_not_hide_the_rest(servers: Mail
     assert read() == [None, b"stop"]
 
 
+@pytest.mark.parametrize("already_gone", [False, True])
 def test_an_email_that_makes_the_server_hang_up_does_not_block_the_rest(
-    servers: MailServers,
+    servers: MailServers, monkeypatch: pytest.MonkeyPatch, already_gone: bool
 ) -> None:
     for text in (b"one", b"broken", b"stop"):
         servers.imap.put(text, NOON)
+    if already_gone:
+        close = imaplib.IMAP4_SSL.shutdown
+
+        def fails(box: imaplib.IMAP4_SSL) -> None:
+            close(box)
+            raise OSError("bad file descriptor")
+
+        monkeypatch.setattr(imaplib.IMAP4_SSL, "shutdown", fails)
     servers.imap.hangs_up_at = {2: 99}
     assert read() == [b"one", None, b"stop"]
     servers.imap.hangs_up_at = {2: 1}
