@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from filed_in_time.deadlines import Month, loss_deadline
+from filed_in_time.irs import Group
 from filed_in_time.parents import Parent
 from filed_in_time.report import BACKTEST_LAST_FILED
 from filed_in_time.research import Target
@@ -200,7 +201,7 @@ def to_head_office(
         *_opening(first_sent, about="this" if was_told else f"some of your {chapters}"),
         f"{name} (EIN {ein}) is on course to lose its federal tax-exempt status on {due}. That's "
         f"what public IRS files show as of {long_date(as_of)}. The last yearly return they have "
-        f"from it is for {_year(office.last_filed)}. After three missed returns in a row, the "
+        f"from it is for {year(office.last_filed)}. After three missed returns in a row, the "
         "status ends automatically.",
         f"With it, {whose} would lose {lose} too, even if {have} filed every year. That's because "
         f"{share} your group exemption. The IRS explains it here: {CHAPTERS_LOSE_IT_TOO}",
@@ -226,7 +227,7 @@ def to_group(
         *_opening(first_sent),
         f"{name} (EIN {ein}, {place}) is on course to lose its federal tax-exempt status on {due}, "
         "because the IRS has no recent yearly filing from it. The last one on file is for "
-        f"{_year(target.last_filed)}. That's what public IRS files show as of "
+        f"{year(target.last_filed)}. That's what public IRS files show as of "
         f"{long_date(target.as_of)}.",
         "One filing before that date is enough to stop this. After that, the group would have to "
         "apply to the IRS again and pay a fee.",
@@ -336,21 +337,27 @@ def about_us(why: str, sender: Sender) -> str:
 
 
 def _line(chapter: AtRisk) -> str:
-    """Identify a chapter without naming a person.
-
-    The IRS's second name line usually starts with the chapter's number, which is all a head office
-    needs. What follows is sometimes a volunteer's name, so it's left out.
-    """
     group = chapter.group
-    number = re.match(r"\d+", group.chapter)
-    label = f"No. {number.group()}" if number else group.chapter or group.name
     return (
-        f"- {label}, {group.city.title()}, {group.state}, EIN {group.ein[:2]}-{group.ein[2:]}: "
-        f"last filed for {_year(chapter.last_filed)}, due {long_date(chapter.due)}"
+        f"- {name_without_people(group)}, {group.city.title()}, {group.state}, EIN "
+        f"{group.ein[:2]}-{group.ein[2:]}: last filed for {year(chapter.last_filed)}, due "
+        f"{long_date(chapter.due)}"
     )
 
 
-def _year(year_end: Month) -> str:
+def name_without_people(group: Group) -> str:
+    """A name for a group that's never a person's.
+
+    For a chapter, the IRS's second name line usually starts with its number, which is all a head
+    office needs. What follows is sometimes a volunteer's name, so it's left out.
+    """
+    if not group.is_chapter:
+        return group.name
+    number = re.match(r"\d+", group.chapter)
+    return f"No. {number.group()}" if number else group.chapter or group.name
+
+
+def year(year_end: Month) -> str:
     if year_end.month == 12:
         return str(year_end.year)
     return f"the year ending {dt.date(year_end.year, year_end.month, 1):%B %Y}"

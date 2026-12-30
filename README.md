@@ -28,6 +28,50 @@ to reach someone who can still fix it.
 
 For most of the groups at risk today, the deadline is **May 17, 2027**.
 
+## Check your own groups
+
+Whether you look after one group or forty, this shows which ones are about to lose their status. You
+need Python 3.11 or later and about 600 MB of disk. There's nothing else to install.
+
+```bash
+git clone https://github.com/nave462000/filed-in-time && cd filed-in-time
+```
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate && pip install .
+```
+
+Give it a tax ID (EIN), or a text or CSV file with as many as you like:
+
+```bash
+filed-in-time check my-groups.csv
+```
+
+For each group it says how things stand, and by which day to file at the latest. Then it says how.
+For three made-up groups, it starts like this:
+
+```text
+3 tax IDs, checked against public IRS files published between December 7, 2026 and December 24, 2026. The newest filings may be missing.
+
+AT RISK. Without a filing by the day shown, the tax-exempt status is lost:
+- 00-0000001  MAPLE STREET GARDEN CLUB, Oakland, CA: file by May 17, 2027, last filed for 2023
+
+STATUS LOST:
+- 00-0000003: lost on May 15, 2026
+
+NOT AT RISK:
+- 00-0000002  RIVERSIDE CHESS CLUB, Oakland, CA: last filed for 2025
+
+HOW TO FILE
+```
+
+**Your list stays on your computer.** The first time, the program downloads the IRS's public files,
+which can take a few minutes. It looks your groups up in those, and saves and sends nothing about
+them.
+
+Is something missing or wrong? [Tell us](https://github.com/nave462000/filed-in-time/issues/new?template=check.yml),
+but please don't name a group. Everyone can read it.
+
 ## What the data shows
 
 From IRS files published December 7 to 24, 2026
@@ -87,17 +131,10 @@ status in 2023, 19% have had it restored.
 
 Planned after that: [money states are holding for nonprofits](docs/milestones/unclaimed-money.md).
 
-## Try it
+## See the totals
 
-You need Python 3.11 or later and about 1 GB of disk. There's nothing else to install.
-
-```bash
-git clone https://github.com/nave462000/filed-in-time && cd filed-in-time
-```
-
-```bash
-python3 -m venv .venv && . .venv/bin/activate && pip install .
-```
+Install it [as above](#check-your-own-groups). This downloads some more public files, about 1 GB in
+all:
 
 ```bash
 filed-in-time fetch
@@ -107,11 +144,11 @@ filed-in-time fetch
 filed-in-time report
 ```
 
-[Looking for contacts](docs/research.md) on the groups' own websites is free. The deeper search
-needs a Claude API account, and [sending](docs/sending.md) needs a mailbox.
-
 The report takes under a minute. Your totals will differ a little from the ones above, because the
 IRS updates its files every month.
+
+[Looking for contacts](docs/research.md) on the groups' own websites is free. The deeper search
+needs a Claude API account, and [sending](docs/sending.md) needs a mailbox.
 
 ## Rules this project keeps
 
@@ -149,6 +186,7 @@ repository is public. [The guide for contributors](CONTRIBUTING.md) covers pull 
 |---|---|
 | [`deadlines.py`](src/filed_in_time/deadlines.py) | When a group's third missed filing costs it its status |
 | [`risk.py`](src/filed_in_time/risk.py) | Who counts as at risk |
+| [`check.py`](src/filed_in_time/check.py) | How someone's own groups stand |
 | [`screening.py`](src/filed_in_time/screening.py) | Who is left out, because a public authority has acted against them |
 | [`backtest.py`](src/filed_in_time/backtest.py) | What became of last year's groups |
 | [`irs.py`](src/filed_in_time/irs.py), [`names.py`](src/filed_in_time/names.py) | Readers for the IRS files, and comparing names that each source writes its own way |

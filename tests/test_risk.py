@@ -54,7 +54,7 @@ FIRST_FILING = LAST_FILING._replace(year_end=Month(2015, 8))
 def test_a_head_office_goes_by_its_newest_filing_of_any_kind(
     office: Group, epostcard: Filing | None, status: Status, last_filed: Month | None
 ) -> None:
-    assert risk.assess_office(office, epostcard) == (status, last_filed)
+    assert risk.assess_by_any_form(office, epostcard) == (status, last_filed)
 
 
 @pytest.mark.parametrize(

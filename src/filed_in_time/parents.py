@@ -131,7 +131,7 @@ def rank(data_dir: Path, today: dt.date, until: dt.date, is_for_messages: bool =
     )
     theirs = {f.ein: f for f in irs.read_filings(epostcards.path) if f.ein in offices}
     for ein, office in offices.items():
-        status, last_filed = risk.assess_office(office, theirs.get(ein))
+        status, last_filed = risk.assess_by_any_form(office, theirs.get(ein))
         if status is Status.AT_RISK and last_filed:
             parent, due = parents[office.group_number], day(last_filed, office)
             parent.is_too_late |= due < today

@@ -84,7 +84,7 @@ def build(data_dir: Path, today: dt.date, state: str = "CA") -> Report:
         if revocation.listed == deadline:
             lost.add(revocation.ein)
         if revocation.listed.year == RECOVERY_YEAR:
-            lapsed[revocation.ein] = revocation.reinstated
+            lapsed[revocation.ein] = revocation.reinstated is not None
     report.losses = len(lost)
 
     cohort: dict[str, Group] = {}
@@ -167,7 +167,9 @@ def _count_blind_spot(report: Report, group: Group, lost: bool) -> None:
 
 
 def _never_filed(group: Group, recognized: int) -> bool:
-    return group.is_small and group.last_return is None and group.recognized == recognized
+    if group.recognized is None or group.recognized.year != recognized:
+        return False
+    return group.is_small and group.last_return is None
 
 
 def _kind(group: Group) -> str:
