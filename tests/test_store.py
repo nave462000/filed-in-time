@@ -24,6 +24,7 @@ from filed_in_time.store import (
     Source,
     Store,
     StoreError,
+    Subject,
     open_store,
 )
 
@@ -249,6 +250,26 @@ def test_two_spellings_of_a_web_address_are_one(store: Store) -> None:
     bounce_back(store, "", "https://www.Chess.example/contact/")
     assert store.why_never("", "http://chess.example/contact#form")
     assert not store.why_never("", "https://chess.example/about")
+
+
+def test_the_release_before_can_still_open_the_file(tmp_path: Path) -> None:
+    """It refuses a newer layout, but it doesn't mind tables that it doesn't know."""
+    about = Subject(TARGET.ein, TARGET.last_filed, MAY)
+    with open_store(tmp_path) as store:
+        for due in (dt.date(2027, 11, 15), MAY):
+            store.save_deadlines({f"group:{TARGET.ein}": due})
+        store.save_deadlines({"group:000000008": MAY})  # Another window looked someone else up.
+        assert store.deadline(f"group:{TARGET.ein}") == MAY
+        assert store.deadline("group:000000009") is None
+        store.save([DRAFT._replace(subjects=(about,))])
+        assert store.drafts()[0].subjects == (about,)
+    with sqlite3.connect(tmp_path / "filed-in-time.sqlite3") as file:
+        (layout,) = file.execute("PRAGMA user_version").fetchone()
+        assert layout == len(_STEPS) == 5, "with a new step, going back needs a plan"
+        # When it writes a draft again, it leaves no deadlines behind that aren't in there.
+        file.execute("PRAGMA foreign_keys = ON")
+        file.execute("DELETE FROM drafts")
+        assert file.execute("SELECT count(*) FROM draft_deadlines").fetchone() == (0,)
 
 
 def test_upgrades_an_older_database_and_keeps_what_is_in_it(tmp_path: Path) -> None:

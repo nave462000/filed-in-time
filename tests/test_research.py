@@ -54,17 +54,30 @@ def test_finds_them_in_every_state_unless_told_otherwise(tmp_path: Path) -> None
     assert len(research.find_targets(tmp_path, TODAY, MAY, "NV")) == 1
 
 
-def test_goes_by_the_tax_year_a_group_has_now(tmp_path: Path) -> None:
-    october = Month(2024, 10)
+def test_goes_by_the_earlier_day_if_a_group_has_changed_its_tax_year(tmp_path: Path) -> None:
+    october, november = Month(2024, 10), dt.date(2027, 11, 15)
     now = [
-        group(1, last_return=october, tax_year_ends_in=12),
-        group(2, tax_year_ends_in=6),
+        group(1, last_return=october, tax_year_ends_in=12),  # Its old month says March 2028.
+        group(2, tax_year_ends_in=6),  # The rule says November.
         group(3, tax_year_ends_in=12),
+        group(
+            4, tax_year_ends_in=12, last_return=Month(2023, 8)
+        ),  # Its rule's day was in May 2026.
     ]
-    filed = {1: october, 2: DECEMBER_2023, 3: DECEMBER_2023}
+    filed = {1: october, 2: DECEMBER_2023, 3: DECEMBER_2023, 4: Month(2023, 8)}
     write_irs_files(tmp_path, now=now, last_filed=filed)
     targets = research.find_targets(tmp_path, TODAY, MAY)
-    assert [target.ein for target in targets] == ["000000001", "000000003"]
+    assert [target.ein for target in targets] == ["000000001", "000000002", "000000003"]
+    assert {target.due for target in targets} == {MAY}
+    assert not research.find_targets(tmp_path, TODAY, november), "it's in the May batch"
+    assert not research.find_targets(tmp_path, TODAY, dt.date(2027, 1, 15)), "never a later day"
+    # This one may have lost its status on December 15. The files are from before that.
+    write_irs_files(
+        tmp_path,
+        now=[group(5, tax_year_ends_in=10, last_return=Month(2023, 7))],
+        last_filed={5: Month(2023, 7)},
+    )
+    assert not research.find_targets(tmp_path, TODAY, dt.date(2027, 3, 15))
     assert not research.find_targets(tmp_path, MAY + dt.timedelta(days=1), MAY), "it's too late"
 
 

@@ -67,6 +67,22 @@ def test_drafts_one_email_listing_that_parents_own_chapters(data: Path) -> None:
     )
     assert "00-0000001" in draft.message.body
     assert "00-0000002" not in draft.message.body, "another parent's chapter"
+    assert draft.subjects == (Subject("000000001", Month(2023, 12), dt.date(2027, 5, 17)),)
+
+
+def test_an_email_names_the_earlier_day_and_the_totals_go_by_the_rule(
+    data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """This chapter has changed its tax year. The rule says November, and its old month says May."""
+    now = [chapter(1, "0042"), chapter(3, "0042", tax_year_ends_in=6)]
+    write_irs_files(data, now=now, last_filed={1: Month(2023, 12), 3: Month(2023, 12)})
+    run(data, "parents", "--draft", "--today", "2026-12-29")
+    with open_store(data) as store:
+        (draft,) = store.drafts()
+    assert "EIN 00-0000003: last filed for 2023, due May 17, 2027" in draft.message.body
+    capsys.readouterr()
+    run(data, "parents", "--totals", "--today", "2026-12-29")
+    assert "| All | 1 | 1 | 0 |" in capsys.readouterr().out
 
 
 def test_names_no_chapter_that_an_authority_has_acted_against(data: Path) -> None:
@@ -263,7 +279,7 @@ def test_drafts_a_message_to_a_group_with_the_evidence_behind_it() -> None:
     )
     assert "Example Garden Club (EIN 00-0000001, Oakland, CA)" in draft.message.body
     assert "as of January 11, 2027" in draft.message.body, "the newest files, not the first"
-    assert draft.subjects == (Subject(TARGET.ein, TARGET.last_filed),)
+    assert draft.subjects == (Subject(TARGET.ein, TARGET.last_filed, TARGET.due),)
     assert "We found this address on garden.example." in draft.message.body
     assert [item.claim for item in draft.evidence] == ["Same town", "Met", "Contact"]
     assert draft.evidence[-1].page_check == PageCheck.MISSING, "the address itself wasn't there"

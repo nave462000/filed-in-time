@@ -263,7 +263,7 @@ def _report(args: argparse.Namespace) -> None:
 def _parents(args: argparse.Namespace) -> None:
     drafting = args.draft or args.remind
     notes = outreach.load_notes(args.data_dir) if drafting else []
-    ranking = parents.rank(args.data_dir, args.today, args.until)
+    ranking = parents.rank(args.data_dir, args.today, args.until, is_for_messages=drafting)
     if args.totals:
         print(parents.totals_to_markdown(ranking, args.today, args.until, args.top), end="")
         return

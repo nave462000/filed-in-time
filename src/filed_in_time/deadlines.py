@@ -60,6 +60,18 @@ def loss_deadline(last_filed: Month, ends_in: int = 0) -> Deadline:
 
 
 @cache
+def day_to_give(last_filed: Month, ends_in: int, as_of: dt.date) -> dt.date:
+    """The day to name in a message, from files that show how things stood `as_of` a day.
+
+    A group that has changed its tax year has two possible days: the one by the rule, and the one
+    by the month it ended in then. If the second is earlier, it's named as long as it can still
+    come, because filing too early costs nothing. If it's later, it was hardly ever right.
+    """
+    rule, other = loss_deadline(last_filed, ends_in).due, loss_deadline(last_filed).due
+    return other if as_of <= other < rule else rule
+
+
+@cache
 def could_lose_status(last_filed: Month, first: dt.date, until: dt.date) -> bool:
     """Whether that can happen between two days, whatever month its tax years end in now."""
     return any(first <= loss_deadline(last_filed, month).due <= until for month in range(1, 13))
