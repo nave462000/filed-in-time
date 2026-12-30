@@ -13,8 +13,8 @@ contact those or help them. So nobody hears from us before all of this has happe
 
 ## The lists
 
-Of the 34,328 groups at risk in the next 12 months, 981 are left out
-([the totals](../results/2026-12-29.md#groups-that-hear-nothing-from-us)):
+Of the 34,322 groups at risk in the next 12 months, 982 are left out
+([the totals](../results/2026-12-30.md#groups-that-hear-nothing-from-us)):
 
 | List | Who is left out | Matched by | Groups |
 |---|---|---|---:|
@@ -23,7 +23,7 @@ Of the 34,328 groups at risk in the next 12 months, 981 are left out
 | [Federal exclusions](https://sam.gov/content/exclusions), and [the health department's own](https://oig.hhs.gov/exclusions/) | Organizations that any federal agency has suspended or barred, for fraud or otherwise, also while a case is pending | Name | 7 |
 | [California's Attorney General](https://oag.ca.gov/charities/reports) | Charities whose registration is suspended or revoked | EIN* | 322 |
 | | Charities ordered to stop | EIN* | 6 |
-| | "Delinquent" charities, which may not operate until their yearly paperwork is complete | EIN* | 464 |
+| | "Delinquent" charities, which may not operate until their yearly paperwork is complete | EIN* | 465 |
 | [California's Franchise Tax Board](https://www.ftb.ca.gov/file/business/types/charities-nonprofits/revoked-entity-list.html) | Groups whose state tax exemption was revoked | Name and town | 179 |
 | The owner's own list | Anyone the owner puts in `data/leave-out.txt` | EIN | 34 more |
 
@@ -42,7 +42,7 @@ country or language in its name.
 **In California, late paperwork is enough.** Many "delinquent" charities have probably done nothing
 worse than miss a form, like the groups this project is for. But they may not operate or raise money
 there until it's in, and the owner would rather not write to anyone an authority has barred. That
-leaves out 425 of the 3,873 groups at risk in California. Missed paperwork alone can also get a
+leaves out 426 of the 3,877 groups at risk in California. Missed paperwork alone can also get a
 registration suspended or revoked.
 
 ## When they're checked

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 from conftest import CANARY
-from made_up import epostcard, zipped
+from made_up import epostcard, group, write_list, zipped
 
 from filed_in_time import irs, sources
 from filed_in_time.deadlines import Month
@@ -84,10 +84,19 @@ def test_keeps_a_group_whose_recognition_date_has_no_month(tmp_path: Path) -> No
     """The real list has one like this, and it's a parent organization."""
     path = tmp_path / "list.csv"
     path.write_text(
-        "EIN,NAME,SORT_NAME,CITY,STATE,GROUP,AFFILIATION,FILING_REQ_CD,TAX_PERIOD,RULING,NTEE_CD\n"
-        "000000001,OLD PARENT,,FRESNO,CA,0212,6,01,202605,190900,\n"
+        "EIN,NAME,SORT_NAME,CITY,STATE,GROUP,AFFILIATION,FILING_REQ_CD,TAX_PERIOD,RULING,NTEE_CD,"
+        "ACCT_PD\n000000001,OLD PARENT,,FRESNO,CA,0212,6,01,202605,190900,,05\n"
     )
     assert [group.recognized for group in irs.read_groups([path])] == [1909]
+
+
+def test_reads_the_month_in_which_tax_years_end_now(tmp_path: Path) -> None:
+    """The archived lists drop its zero in front, and write "NA" for a blank."""
+    path = write_list(tmp_path, sources.ACTIVE_LIST[0], "2026-12-07", [group(1)])
+    header, row = path.read_text().splitlines()
+    for text, month in (("12", 12), ("08", 8), ("8", 8), ("NA", 0), ("", 0), ("00", 0), ("13", 0)):
+        path.write_text(f"{header}\n{row}{text}\n")
+        assert [group.tax_year_ends_in for group in irs.read_groups([path])] == [month], text
 
 
 def test_reads_every_loss_of_status(data_dir: Path) -> None:

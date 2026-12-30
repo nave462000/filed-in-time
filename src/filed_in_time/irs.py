@@ -69,6 +69,8 @@ class Group(NamedTuple):
     """The year the IRS recognized its status."""
     category: str = ""
     """What kind of group it is, as an NTEE code such as A65. Often blank."""
+    tax_year_ends_in: int = 0
+    """The month, from 1 to 12, or 0 if the list doesn't say. A group can change it."""
 
     @property
     def is_chapter(self) -> bool:
@@ -157,6 +159,7 @@ _GROUP_COLUMNS = (
     "TAX_PERIOD",
     "RULING",
     "NTEE_CD",
+    "ACCT_PD",
 )
 
 
@@ -172,6 +175,7 @@ def _group(
     period: str,
     ruling: str,
     category: str,
+    ends_in: str,
 ) -> Group:
     return Group(
         ein=_ein(ein),
@@ -185,7 +189,11 @@ def _group(
         last_return=_optional_month(period),
         recognized=_optional_year(ruling),
         category="" if category == "NA" else category,
+        tax_year_ends_in=int(ends_in) if ends_in.zfill(2) in _MONTHS else 0,
     )
+
+
+_MONTHS = frozenset(f"{month:02d}" for month in range(1, 13))
 
 
 def _read(

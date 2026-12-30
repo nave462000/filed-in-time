@@ -54,6 +54,20 @@ def test_finds_them_in_every_state_unless_told_otherwise(tmp_path: Path) -> None
     assert len(research.find_targets(tmp_path, TODAY, MAY, "NV")) == 1
 
 
+def test_goes_by_the_tax_year_a_group_has_now(tmp_path: Path) -> None:
+    october = Month(2024, 10)
+    now = [
+        group(1, last_return=october, tax_year_ends_in=12),
+        group(2, tax_year_ends_in=6),
+        group(3, tax_year_ends_in=12),
+    ]
+    filed = {1: october, 2: DECEMBER_2023, 3: DECEMBER_2023}
+    write_irs_files(tmp_path, now=now, last_filed=filed)
+    targets = research.find_targets(tmp_path, TODAY, MAY)
+    assert [target.ein for target in targets] == ["000000001", "000000003"]
+    assert not research.find_targets(tmp_path, MAY + dt.timedelta(days=1), MAY), "it's too late"
+
+
 def test_a_draw_can_be_repeated() -> None:
     pool = [TARGET._replace(ein=f"{n:09d}") for n in range(50)]
     first = research.draw(pool, 10, seed=1)

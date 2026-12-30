@@ -1147,6 +1147,27 @@ class Store:
                     ),
                 )
 
+    def deadline(self, ein: str) -> dt.date | None:
+        """When a group we've researched loses its status, by the newest files."""
+        query = "SELECT target FROM findings WHERE ein = ?"
+        row = self._connection.execute(query, (ein,)).fetchone()
+        return Target.from_json(row["target"]).due if row else None
+
+    def correct_deadlines(self, deadlines: Mapping[str, dt.date]) -> None:
+        """Keep them up to date for the groups we've researched.
+
+        One moves if a group changes its tax year, or if the rule in this program is corrected.
+        """
+        with self._together():
+            for row in self._connection.execute("SELECT ein, target FROM findings").fetchall():
+                target = Target.from_json(row["target"])
+                due = deadlines.get(target.ein, target.due)
+                if due != target.due:
+                    self._connection.execute(
+                        "UPDATE findings SET target = ? WHERE ein = ?",
+                        (target._replace(due=due).to_json(), target.ein),
+                    )
+
     def sites(self) -> dict[str, str]:
         """How each website that was read turned out, by EIN."""
         rows = self._connection.execute("SELECT ein, outcome FROM sites")

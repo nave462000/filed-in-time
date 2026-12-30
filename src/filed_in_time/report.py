@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 from filed_in_time import backtest, irs, risk, screening, sources
 from filed_in_time.backtest import Outcome
-from filed_in_time.deadlines import Month, loss_deadline
+from filed_in_time.deadlines import Month, could_lose_status, loss_deadline
 from filed_in_time.irs import Filing, Group, RowCount
 from filed_in_time.risk import Status
 from filed_in_time.screening import Reason
@@ -102,7 +102,7 @@ def build(data_dir: Path, today: dt.date, state: str = "CA") -> Report:
     paths, rows = _open(report, "e-Postcards", [sources.EPOSTCARDS], data_dir)
     for filing in irs.read_filings(paths[0], rows):
         has_filed.add(filing.ein)
-        if risk.is_soon(loss_deadline(filing.year_end).due, today):
+        if could_lose_status(filing.year_end, today, today + risk.HORIZON):
             soon[filing.ein] = filing
         if filing.ein in cohort:
             cohort_filings[filing.ein] = filing
@@ -123,16 +123,19 @@ def build(data_dir: Path, today: dt.date, state: str = "CA") -> Report:
             report.never_filed.now_in_state += group.state == state
 
     report.stand_in = len(stand_in)
+    upcoming = loss_deadline(BACKTEST_LAST_FILED.plus(12)).due
     screen = screening.load(data_dir)
     for ein, filing in soon.items():
         now = active.get(ein)
+        due = risk.loss_date(filing, now) if now else loss_deadline(filing.year_end).due
+        if not risk.is_soon(due, today):
+            continue
         status = risk.assess(filing, now)
         report.statuses[status] += 1
         if status is Status.AT_RISK and now is not None:
-            due = loss_deadline(filing.year_end).due
             report.at_risk[due] += 1
             report.at_risk_in_state[due] += now.state == state
-            report.stand_in_matches += ein in stand_in
+            report.stand_in_matches += ein in stand_in and due == upcoming
             if reason := screen.reason(ein, now.name, now.city, now.state):
                 report.left_out[reason] += 1
                 report.left_out_in_state[reason] += now.state == state
@@ -320,7 +323,10 @@ def _n(number: int) -> str:
 
 
 def _share(part: int, whole: int) -> str:
-    return f"{part / whole:.0%}" if whole else "n/a"
+    """The share in percent. It's never 100% if anyone is missing."""
+    if not whole:
+        return "n/a"
+    return "100%" if part == whole else f"{min(part / whole, 0.99):.0%}"
 
 
 def _part(part: int, whole: int) -> str:

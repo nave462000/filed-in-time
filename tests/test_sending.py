@@ -645,6 +645,36 @@ def test_looks_groups_up_in_the_newest_files(tmp_path: Path) -> None:
     }
 
 
+def test_a_contact_never_keeps_an_old_deadline(tmp_path: Path) -> None:
+    """A group can change its tax year, and a rule can be corrected."""
+    write_irs_files(tmp_path, now=[group(1, tax_year_ends_in=6)], last_filed={1: DECEMBER_2023})
+    november = dt.date(2027, 11, 15)
+    draft = READY._replace(key=f"group:{TARGET.ein}", due=MAY)
+    with open_store(tmp_path) as store:
+        store.save_site(TARGET, 1, "a contact to check", ANSWER, {"claims": [], "contact": ""})
+        store.save_site(TARGET._replace(ein="000000002"), 2, "a contact to check", ANSWER, {})
+        assert "deadline isn't the one in the message" not in why(store, draft)
+        sending.refresh_standings(tmp_path, store)
+        assert [finding.target.due for finding in store.findings()] == [november, MAY]
+        assert "Its deadline isn't the one in the message any more." in why(store, draft)
+        assert "deadline isn't the one in" not in why(store, draft._replace(due=november))
+        unknown = draft._replace(key="group:000000003")
+        assert "deadline isn't the one in" not in why(store, unknown), "nobody has looked it up"
+
+
+def test_a_group_that_has_filed_needs_no_new_message(tmp_path: Path) -> None:
+    """Its next deadline is years away. But writing again would cancel approvals of others."""
+    write_irs_files(tmp_path, now=[group(1)], last_filed={1: Month(2025, 12)})
+    draft = READY._replace(key=f"group:{TARGET.ein}", subjects=(ONE,))
+    with open_store(tmp_path) as store:
+        store.save_site(TARGET, 1, "a contact to check", ANSWER, {"claims": [], "contact": ""})
+        store.save([draft])
+        sending.refresh_standings(tmp_path, store)
+        assert store.deadline(TARGET.ein) == dt.date(2029, 5, 15)
+        assert "so it doesn't need this" in why(store, draft)
+        assert "Write it again" not in why(store, draft)
+
+
 def test_looks_again_after_every_fetch_and_every_update_of_the_program(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

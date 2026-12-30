@@ -63,12 +63,15 @@ def refresh_standings(data_dir: Path, store: Store) -> dt.date:
             store.screened_on(f"parent:{number}") for number in parents
         ):
             return files.as_of
-        standings, left_out = _look_up(files, wanted, parents, screening.load(data_dir), mark)
+        standings, left_out, deadlines = _look_up(
+            files, wanted, parents, screening.load(data_dir), mark
+        )
         # If newer files came in while we were reading, another window may be done with those. Then
         # what we've found is out of date, and mustn't replace it.
         if _Files.newest(data_dir).mark() == mark:
             # The standings come last. They're what says that all of this is done.
             store.save_screening(left_out, min(file.checked for file in files.lists).date())
+            store.correct_deadlines(deadlines)
             store.save_standings(standings)
 
 
@@ -110,8 +113,9 @@ def _program() -> str:
 
 def _look_up(
     files: _Files, wanted: Set[str], parents: Set[str], screen: Screen, mark: str
-) -> tuple[dict[str, Standing], dict[str, str]]:
-    """How each group stands, and why nobody may write to an organization, or a blank if we may."""
+) -> tuple[dict[str, Standing], dict[str, str], dict[str, dt.date]]:
+    """How each group stands, why nobody may write to an organization (or a blank if we may), and
+    each group's deadline."""
     filings = {f.ein: f for f in irs.read_filings(files.epostcards.path) if f.ein in wanted}
     groups: dict[str, Group] = {}
     # A parent organization goes by what's known about its head office.
@@ -135,7 +139,10 @@ def _look_up(
     left_out = {who: screen.first_reason(them) or "" for who, them in offices.items()}
     # Nobody can say anything about a head office that isn't there. It may have lost its status.
     left_out |= {f"parent:{n}": _NO_OFFICE for n in parents if not offices[f"parent:{n}"]}
-    return standings, left_out
+    deadlines = {
+        ein: risk.loss_date(filing, groups[ein]) for ein, filing in filings.items() if ein in groups
+    }
+    return standings, left_out, deadlines
 
 
 def reasons_to_wait(
@@ -247,6 +254,9 @@ def _out_of_date(draft: Draft, store: Store, today: dt.date, newest: dt.date | N
         return [f"It doesn't record which groups it's about. {_WRITE_AGAIN}"]
     changed = store.out_of_date(draft.key, newest)
     if not changed:
+        whom, _, number = draft.organization_key.partition(":")
+        if whom == "group" and store.deadline(number) not in (None, draft.due):
+            return [f"Its deadline isn't the one in the message any more. {_WRITE_AGAIN}"]
         return []
     if len(draft.subjects) == 1:
         return ["The group has filed or left the IRS list since, so it doesn't need this."]

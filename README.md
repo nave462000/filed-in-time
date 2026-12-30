@@ -31,13 +31,13 @@ For most of the groups at risk today, the deadline is **May 17, 2027**.
 ## What the data shows
 
 From IRS files published December 7 to 24, 2026
-([all totals](results/2026-12-29.md), [how they're worked out](docs/data.md)):
+([all totals](results/2026-12-30.md), [how they're worked out](docs/data.md)):
 
 | Groups on course to lose their status | |
 |---|---:|
-| In the next 12 months | 34,328 |
-| On May 17, 2027 | 24,537 |
-| On May 17, 2027, in California | 2,852 |
+| In the next 12 months | 34,322 |
+| On May 17, 2027 | 24,506 |
+| On May 17, 2027, in California | 2,850 |
 
 **The rule holds up.** Run on the IRS's list from January 2026, it picks out 22,337 groups heading
 for the May 15, 2026 deadline. By December:
@@ -59,7 +59,7 @@ compares against.
 
 **Parent organizations are the place to start.** Chapters of a larger organization filed on their
 own 32% of the time, against 18% for independent groups, and one email to a head office can reach
-many of them. Ten of the 518 parents with a chapter at risk account for 42% of the losses to expect
+many of them. Ten of the 515 parents with a chapter at risk account for 42% of the losses to expect
 by May 17. At four of those ten, most of the chapters at risk stopped filing together, which points
 to a cause the head office can fix ([what we found](docs/parents.md)).
 

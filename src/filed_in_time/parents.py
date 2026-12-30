@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from filed_in_time import backtest, irs, risk, sources
-from filed_in_time.deadlines import Month, loss_deadline
+from filed_in_time.deadlines import Month, could_lose_status, loss_deadline
 from filed_in_time.report import BACKTEST_LAST_FILED
 from filed_in_time.risk import AtRisk, Status
 
@@ -77,7 +77,7 @@ def rank(data_dir: Path, today: dt.date, until: dt.date) -> Ranking:
     soon = {
         filing.ein: filing
         for filing in irs.read_filings(epostcards.path)
-        if today <= loss_deadline(filing.year_end).due <= until
+        if could_lose_status(filing.year_end, today, until)
     }
     active = [sources.latest(source, data_dir) for source in sources.ACTIVE_LIST]
     last_full_year = Month(today.year - 1, 1)
@@ -95,8 +95,9 @@ def rank(data_dir: Path, today: dt.date, until: dt.date) -> Ranking:
             parent.up_to_date += bool(group.last_return and group.last_return >= last_full_year)
             filing = soon.get(group.ein)
             if filing and risk.assess(filing, group) is Status.AT_RISK:
-                due = loss_deadline(filing.year_end).due
-                parent.at_risk.append(AtRisk(group, filing.year_end, due))
+                due = risk.loss_date(filing, group)
+                if today <= due <= until:
+                    parent.at_risk.append(AtRisk(group, filing.year_end, due))
 
     for number, parent in parents.items():
         parent.group_number = number

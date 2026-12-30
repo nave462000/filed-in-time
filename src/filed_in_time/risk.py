@@ -6,7 +6,7 @@ import datetime as dt
 from enum import StrEnum
 from typing import NamedTuple
 
-from filed_in_time.deadlines import Month
+from filed_in_time.deadlines import Month, loss_deadline
 from filed_in_time.irs import Filing, Group
 
 HORIZON = dt.timedelta(days=365)
@@ -48,6 +48,11 @@ def assess(filing: Filing, group: Group | None) -> Status:
     if group.last_return is not None and group.last_return > filing.year_end:
         return Status.FILED_SINCE
     return Status.AT_RISK
+
+
+def loss_date(filing: Filing, group: Group) -> dt.date:
+    """When the group loses its status if it files nothing more."""
+    return loss_deadline(filing.year_end, group.tax_year_ends_in).due
 
 
 def is_soon(due: dt.date, today: dt.date) -> bool:

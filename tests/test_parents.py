@@ -57,6 +57,23 @@ def test_counts_only_chapters_and_only_those_due_in_time(ranking: Ranking) -> No
     assert (chess.chapters, chess.up_to_date) == (5, 1)
 
 
+def test_counts_by_the_tax_year_a_chapter_has_now(tmp_path: Path) -> None:
+    october, december = Month(2024, 10), Month(2023, 12)
+    chapters = [
+        chapter(1, last_return=october, tax_year_ends_in=12),  # Its old month says March 2028.
+        chapter(2, last_return=december, tax_year_ends_in=6),  # Its old month says May 2027.
+        chapter(3, last_return=december, tax_year_ends_in=12),
+        chapter(4, last_return=Month(2023, 10), tax_year_ends_in=12),  # That was in May 2026.
+    ]
+    filed = {1: october, 2: december, 3: december, 4: Month(2023, 10)}
+    write_irs_files(tmp_path, now=chapters, last_filed=filed)
+    (parent,) = parents.rank(tmp_path, TODAY, MAY).parents
+    assert [(c.group.ein, c.due) for c in parent.at_risk] == [
+        ("000000001", MAY),
+        ("000000003", MAY),
+    ]
+
+
 def test_spots_a_parent_set_up_to_file_group_returns(ranking: Ranking) -> None:
     chess, kites, _ = ranking.parents
     assert not chess.has_group_return_entity

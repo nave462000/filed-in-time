@@ -1,8 +1,9 @@
 import datetime as dt
+from itertools import product
 
 import pytest
 
-from filed_in_time.deadlines import Month, filing_deadline, loss_deadline
+from filed_in_time.deadlines import Month, could_lose_status, filing_deadline, loss_deadline
 
 
 @pytest.mark.parametrize(
@@ -23,6 +24,39 @@ def test_a_group_loses_its_status_on_the_third_missed_deadline(
     deadline = loss_deadline(last_filed)
     assert deadline.listed == dt.date.fromisoformat(listed)
     assert deadline.due == dt.date.fromisoformat(due), why
+
+
+@pytest.mark.parametrize(
+    ("last_filed", "ends_in", "due", "why"),
+    [
+        (Month(2024, 10), 12, "2027-05-17", "began in 2023, so 2026 is the third one missed"),
+        (Month(2024, 6), 12, "2027-05-17", "began in 2023 too"),
+        (Month(2024, 1), 12, "2027-05-17", "and so did this one"),
+        (Month(2023, 12), 6, "2027-11-15", "the one that begins in July 2026 is the third"),
+        (Month(2023, 12), 11, "2028-04-18", "it begins in December 2026"),
+        (Month(2023, 12), 12, "2027-05-17", "nothing changed"),
+        (Month(2024, 6), 6, "2027-11-15", "nothing changed here either"),
+        (Month(2024, 6), 0, "2027-11-15", "nobody knows of a change"),
+    ],
+)
+def test_a_changed_tax_year_is_counted_by_the_year_it_begins_in(
+    last_filed: Month, ends_in: int, due: str, why: str
+) -> None:
+    assert loss_deadline(last_filed, ends_in).due == dt.date.fromisoformat(due), why
+
+
+def test_counts_right_whatever_month_a_tax_year_ended_in_and_ends_in_now() -> None:
+    """The third one missed begins three calendar years after the last one filed for."""
+    for old, now in product(range(1, 13), repeat=2):
+        last = Month(2024, old)
+        ends = [Month(year, now) for year in range(2025, 2030)]
+        (third,) = [end for end in ends if end.plus(-11).year == last.plus(-11).year + 3]
+        assert loss_deadline(last, now) == filing_deadline(third)
+        due = filing_deadline(third).due
+        assert could_lose_status(last, due, due), "it mustn't be sorted out beforehand"
+        if now == old:
+            assert third == last.plus(36)
+    assert not could_lose_status(Month(2024, 12), dt.date(2030, 1, 1), dt.date(2030, 12, 31))
 
 
 def test_the_irs_example_of_an_adjusted_date() -> None:

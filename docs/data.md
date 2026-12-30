@@ -9,7 +9,7 @@ ignores, and keeps each version in a folder named for the day it was published.
 |---|---|---|
 | [e-Postcards](https://www.irs.gov/charities-non-profits/tax-exempt-organization-search-bulk-data-downloads) | The latest Form 990-N of every group that has ever filed one | EIN, tax year, terminated flag, tax period end |
 | [Automatic revocations](https://www.irs.gov/charities-non-profits/tax-exempt-organization-search-bulk-data-downloads) | Every automatic loss of status since 2010 | EIN, revocation date, reinstatement date |
-| [Active list](https://www.irs.gov/charities-non-profits/exempt-organizations-business-master-file-extract-eo-bmf) (EO Business Master File) | Every nonprofit the IRS counts as active, in four regional files | EIN, state, group number, affiliation, filing code, tax period, ruling date |
+| [Active list](https://www.irs.gov/charities-non-profits/exempt-organizations-business-master-file-extract-eo-bmf) (EO Business Master File) | Every nonprofit the IRS counts as active, in four regional files | EIN, state, group number, affiliation, filing code, tax period, the month its tax year ends in, ruling date |
 | [Archived active list](https://nccsdata.s3.us-east-1.amazonaws.com/raw/bmf/2026-01-BMF.csv) | The same list as it stood in January 2026, kept by the Urban Institute's National Center for Charitable Statistics | Same as above |
 
 `filed-in-time pace` also reads that archive's lists for other months, without keeping a copy.
@@ -31,6 +31,19 @@ Let E be the end of the last tax year a group filed for. If it files nothing mor
 missed deadline is the 15th day of the fifth month after the tax year that ends three years after
 E. For E = December 31, 2023 that's May 15, 2027, a Saturday, so the form is due Monday, May 17.
 
+**Some groups have changed their tax year.** The active list says which month it ends in now, and that
+may not be the month of E. The IRS goes by the year in which a tax year begins. Say a group last filed
+for the year from November 2023 to October 2024, and now goes by the calendar year. Then 2026 is the
+third year it misses, and that form is due on May 17, 2027. Going by its old month, we'd have said March
+2028, ten months too late.
+
+We checked this on the archived lists of January 2024, 2025 and 2026. They show 353 such groups that
+lost their status within the year. This way of counting names the right day for 299 of them, and a day
+that's too late for 16. The old month names the right day for 18, and one that's too late for 158.
+
+A group whose day has passed isn't counted any more, even if the IRS still lists it. On December 30,
+2026, that left out seven groups whose day would still have been ahead by their old month.
+
 A group is at risk if that deadline falls in the next 12 months and all of these hold:
 
 - it's on the active list
@@ -43,8 +56,13 @@ A group is at risk if that deadline falls in the next 12 months and all of these
 - **Two versions of each deadline.** The revocation list always shows the 15th, even on a weekend
   ([IRS notice](https://www.irs.gov/charities-non-profits/automatic-revocation-of-exemption-list-notice-regarding-effective-date-of-revocation)).
   The code matches files on the listed date and tells people the real one.
-- **Holidays move deadlines too.** February 15, 2027 is Presidents' Day, so the 626 groups with
+- **Holidays move deadlines too.** February 15, 2027 is Presidents' Day, so the 632 groups with
   that deadline have until February 16.
+- **Disasters move deadlines as well.** After a storm or a fire, the IRS gives whole counties [more
+  time](https://www.irs.gov/newsroom/tax-relief-in-disaster-situations). The code doesn't know about
+  that. So for a group there, the date can be too early, but never too late. The same goes for a group
+  that has asked for more time with [Form 8868](https://www.irs.gov/instructions/i8868). That works for
+  Forms 990 and 990-EZ, but not for the e-Postcard.
 - **2020 is wrong on the revocation list.** Dates from April 1 to July 14, 2020 should read
   July 15, 2020 ([IRS note](https://www.irs.gov/charities-non-profits/tax-exempt-organization-search-bulk-data-downloads)).
 - **EINs lose their leading zeros** in the archived list, as do its filing codes. Blanks are "NA".
@@ -62,8 +80,9 @@ lose their status in May?
 
 The full rule needs January's e-Postcard file, and the IRS doesn't archive it. The stand-in picks groups from
 the archived active list alone: filing code 02, latest return for the tax year ending
-December 2022. Run on today's list, the stand-in finds 99% of the groups the full rule finds, plus
-about 14% more. A little over half of those extras have no e-Postcard on file at all.
+December 2022. That leaves out 54 groups that had the same deadline because they changed their tax
+year, and takes in 49 that didn't. Run on today's list, the stand-in finds 99% of the groups the full
+rule finds, plus about 14% more. A little over half of those extras have no e-Postcard on file at all.
 
 Each group then gets the first of these that fits, using today's files:
 

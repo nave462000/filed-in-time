@@ -47,9 +47,22 @@ def filing_deadline(year_end: Month) -> Deadline:
 
 
 @cache  # A million filings share a few hundred year ends.
-def loss_deadline(last_filed: Month) -> Deadline:
-    """When a group loses its status if it files nothing after the tax year ending then."""
-    return filing_deadline(last_filed.plus(3 * 12))
+def loss_deadline(last_filed: Month, ends_in: int = 0) -> Deadline:
+    """When a group loses its status if it files nothing after the tax year ending then.
+
+    `ends_in` is the month in which its tax years end now, or 0 for the same one as before. The IRS
+    goes by the year in which a tax year begins, so the third one missed begins three years after
+    the last one filed for. docs/data.md shows how often that names the right day.
+    """
+    month = ends_in or last_filed.month
+    begins = last_filed.plus(-11).year + 3
+    return filing_deadline(Month(begins if month == 12 else begins + 1, month))
+
+
+@cache
+def could_lose_status(last_filed: Month, first: dt.date, until: dt.date) -> bool:
+    """Whether that can happen between two days, whatever month its tax years end in now."""
+    return any(first <= loss_deadline(last_filed, month).due <= until for month in range(1, 13))
 
 
 def _next_business_day(day: dt.date) -> dt.date:
