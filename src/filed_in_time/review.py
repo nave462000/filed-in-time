@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import errno
 import hmac
 import re
 import secrets
@@ -46,6 +47,10 @@ _HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
 }
+
+
+class PortError(Exception):
+    """The page can't open, because something else is in the way."""
 
 
 class _RefusedError(Exception):
@@ -90,7 +95,15 @@ def make_server(
         _today = staticmethod(today)
         _opened: ClassVar[dict[str, float]] = {}
 
-    return ThreadingHTTPServer((_HOST, port), Handler)
+    try:
+        return ThreadingHTTPServer((_HOST, port), Handler)
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE:
+            raise
+        raise PortError(
+            f"something else is using port {port} on this computer, probably this page in another "
+            f"window. Stop it there with Ctrl-C, or add --port {port + 1}"
+        ) from None
 
 
 def _same_contact(finding: Finding, others: Iterable[Finding]) -> list[Finding]:
