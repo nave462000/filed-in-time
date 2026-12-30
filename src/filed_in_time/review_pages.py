@@ -262,7 +262,7 @@ def _actions(draft: Draft, decision: Decision | None, token: str) -> Html:
             path=path,
             token=_token(token),
             fingerprint=draft.fingerprint,
-            looked=_have_you_looked(draft) if needs_a_look(draft) else Html(""),
+            looked=_have_you_looked(draft),
             address=draft.address,
         )
     return fill(
@@ -276,21 +276,40 @@ def _actions(draft: Draft, decision: Decision | None, token: str) -> Html:
     )
 
 
-def needs_a_look(draft: Draft) -> bool:
-    """Whether the owner has to look for trouble before approving it.
+LOOK_FIRST = {
+    "looked": "Search for charges and lawsuits first, and tick the box.",
+    "unfiled": "Look for a newer return first, and tick the box.",
+}
+"""What to say if the owner approves without having looked. The names are those of the boxes."""
 
-    For a single group, they did that when they confirmed its contact.
+
+def what_to_look_for(draft: Draft) -> set[str]:
+    """What the owner has to look for before approving it.
+
+    For a single group, they looked for trouble when they confirmed its contact.
     """
-    return draft.organization_key.startswith("parent:") and not draft.is_answer
+    if draft.is_answer or not draft.organization_key.startswith("parent:"):
+        return set()
+    return {"looked", "unfiled"} if messages.is_about_the_office(draft.message) else {"looked"}
 
 
 def _have_you_looked(draft: Draft) -> Html:
-    return fill(
+    boxes = what_to_look_for(draft)
+    trouble = fill(
         """<p>First search {search} for charges, lawsuits, fraud or a government action.</p>
 <label class="choice"><input type="checkbox" name="looked" value="yes" required> I looked, and found
 nothing that should stop this</label>""",
         search=_search_for_trouble(draft.organization),
     )
+    newer = Html(
+        """<p>A long return can take months to show up in the files this comes from. So look up each
+EIN in this email in <a href="https://apps.irs.gov/app/eos/" target="_blank"
+rel="noopener noreferrer">the IRS's search</a>, and see if the organization shows a newer return on
+its own website.</p>
+<label class="choice"><input type="checkbox" name="unfiled" value="yes" required> I looked, and
+found no return for a later year than the one in this email</label>"""
+    )
+    return join(html for name, html in (("looked", trouble), ("unfiled", newer)) if name in boxes)
 
 
 def _next_step(draft: Draft, reasons: Sequence[str], token: str) -> Html:

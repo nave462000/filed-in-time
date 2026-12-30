@@ -51,6 +51,22 @@ def assess(filing: Filing, group: Group | None) -> Status:
     return Status.AT_RISK
 
 
+def assess_office(office: Group, epostcard: Filing | None) -> tuple[Status, Month | None]:
+    """The same for a head office, and its last filing of any kind.
+
+    Most head offices file a longer form, and many have never sent an e-Postcard. So this starts
+    from the active list.
+    """
+    last_filed = office.last_return
+    if epostcard and (last_filed is None or epostcard.year_end >= last_filed):
+        if epostcard.terminated:
+            return Status.CLOSED, epostcard.year_end
+        last_filed = epostcard.year_end
+    if office.filing_code not in _MUST_FILE_YEARLY:
+        return Status.NO_YEARLY_FORM, last_filed
+    return (Status.AT_RISK if last_filed else Status.MISSING), last_filed
+
+
 def loss_date(filing: Filing, group: Group) -> dt.date:
     """When the group loses its status if it files nothing more."""
     return loss_deadline(filing.year_end, group.tax_year_ends_in).due

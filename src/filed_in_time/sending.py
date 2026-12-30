@@ -16,9 +16,18 @@ from pathlib import Path
 from typing import NamedTuple
 
 from filed_in_time import irs, mail, risk, screening, sources, trial
+from filed_in_time.deadlines import day_to_give
 from filed_in_time.irs import Group
 from filed_in_time.mail import Mailer, RefusedError, Settings
-from filed_in_time.messages import UNKNOWN_SENDER, Sender, long_date, same_address
+from filed_in_time.messages import (
+    OFFICE_REVIEW_DUE,
+    UNKNOWN_SENDER,
+    Sender,
+    is_about_the_office,
+    long_date,
+    same_address,
+)
+from filed_in_time.risk import Status
 from filed_in_time.screening import Screen
 from filed_in_time.sources import CachedFile
 from filed_in_time.store import (
@@ -37,9 +46,9 @@ BEFORE_A_REMINDER = dt.timedelta(days=21)
 OLDEST_FILES = dt.timedelta(days=45)
 """The IRS updates its files monthly. Past this, someone may have filed without us knowing."""
 
-_WRITE_AGAIN = "Write it again with --draft --replace."
 
 _NO_OFFICE = "its head office isn't on the IRS's list of active nonprofits"
+_OFFICE_CLOSED = "its head office has told the IRS that it has closed"
 
 _LONGEST_SEND = dt.timedelta(minutes=10)
 """Far longer than one message can take, with every step limited to half a minute."""
@@ -113,10 +122,10 @@ def _program() -> str:
 
 def _look_up(
     files: _Files, wanted: Set[str], parents: Set[str], screen: Screen, mark: str
-) -> tuple[dict[str, Standing], dict[str, str], dict[str, dt.date]]:
+) -> tuple[dict[str, Standing], dict[str, str], dict[str, dt.date | None]]:
     """How each group stands, why nobody may write to an organization (or a blank if we may), and
-    the deadline that a message has to give for each group."""
-    filings = {f.ein: f for f in irs.read_filings(files.epostcards.path) if f.ein in wanted}
+    the deadline that a message has to give. A parent organization has one if its head office does.
+    """
     groups: dict[str, Group] = {}
     # A parent organization goes by what's known about its head office.
     offices: dict[str, list[Group]] = {f"parent:{number}": [] for number in parents}
@@ -125,25 +134,34 @@ def _look_up(
             groups[group.ein] = group
         if group.is_parent and group.group_number in parents:
             offices[f"parent:{group.group_number}"].append(group)
-    standings = {}
+    everyone = {office.ein for found in offices.values() for office in found} | wanted
+    filings = {f.ein: f for f in irs.read_filings(files.epostcards.path) if f.ein in everyone}
+
+    standings: dict[str, Standing] = {}
+    left_out: dict[str, str] = {}
+    deadlines: dict[str, dt.date | None] = dict.fromkeys(offices)
     for ein in wanted:
         filing, found = filings.get(ein), groups.get(ein)
-        standings[ein] = Standing(
-            risk.assess(filing, found) if filing else risk.Status.MISSING,
-            filing.year_end if filing else None,
-            files.as_of,
-            found is not None and found.is_parent,
-            mark,
-        )
-        offices[f"group:{ein}"] = [found] if found else []
-    left_out = {who: screen.first_reason(them) or "" for who, them in offices.items()}
-    # Nobody can say anything about a head office that isn't there. It may have lost its status.
-    left_out |= {f"parent:{n}": _NO_OFFICE for n in parents if not offices[f"parent:{n}"]}
-    deadlines = {
-        f"group:{ein}": risk.day_to_give(filing, groups[ein], files.as_of)
-        for ein, filing in filings.items()
-        if ein in groups
-    }
+        if found and found.is_parent:
+            status, last_filed = risk.assess_office(found, filing)
+        else:
+            status = risk.assess(filing, found) if filing else Status.MISSING
+            last_filed = filing.year_end if filing else None
+        is_parent = found is not None and found.is_parent
+        standings[ein] = Standing(status, last_filed, files.as_of, is_parent, mark)
+        left_out[f"group:{ein}"] = screen.first_reason([found] if found else []) or ""
+        if found and last_filed:
+            deadlines[f"group:{ein}"] = day_to_give(last_filed, found.tax_year_ends_in, files.as_of)
+    for who, theirs in offices.items():
+        # Nobody can say anything about a head office that isn't there. It may have lost its status.
+        left_out[who] = (screen.first_reason(theirs) or "") if theirs else _NO_OFFICE
+        for office in theirs:
+            status, last_filed = risk.assess_office(office, filings.get(office.ein))
+            if status is Status.CLOSED:
+                left_out[who] = _OFFICE_CLOSED
+            if status is Status.AT_RISK and last_filed:
+                due = day_to_give(last_filed, office.tax_year_ends_in, files.as_of)
+                deadlines[who] = min(due, deadlines[who] or due)
     return standings, left_out, deadlines
 
 
@@ -202,17 +220,49 @@ def reasons_to_wait(
         )
     if draft.is_reminder:
         reasons += _reminder(draft, store, today)
-    if draft.due <= today:
-        reasons.append(f"Its first deadline has passed. {_WRITE_AGAIN}")
+    if is_about_the_office(draft.message):
+        if draft.due <= today:
+            reasons.append("Its deadline has passed.")
+        if today >= OFFICE_REVIEW_DUE:
+            reasons.append("Its advice is out of date by now, and has to be checked first.")
+    elif draft.due <= today:
+        reasons.append(f"Its first deadline has passed. {_again(draft)}")
     if whom == "parent" and (barred := _barred(draft, store)):
         reasons.append(
-            f"Left out by now: {barred} of its {len(draft.subjects)} groups. {_WRITE_AGAIN}"
+            f"Left out by now: {barred} of its {len(draft.subjects)} groups. {_again(draft)}"
         )
+    if whom == "parent":
+        reasons += _office_first(draft, store, today)
     reasons += _out_of_date(draft, store, today, newest)
     reasons += trial.reasons_to_wait(draft, store, today)
     if problem := too_many_bounces(store):
         reasons.append(problem)
     return reasons
+
+
+def _again(draft: Draft) -> str:
+    return f"Write it again with --{'remind' if draft.is_reminder else 'draft'} --replace."
+
+
+def _office_first(draft: Draft, store: Store, today: dt.date) -> list[str]:
+    """Whether the head office may lose its own status before the last chapter in an email does.
+
+    Then all of its chapters would lose theirs with it, so it has to hear about that instead.
+    """
+    office = store.deadline(draft.organization_key)
+    days = [store.deadline(f"group:{subject.ein}") for subject in draft.subjects]
+    last = max(filter(None, days), default=None)
+    if is_about_the_office(draft.message) or not office or not last or office > last:
+        return []
+    if office < today:
+        return [
+            f"The head office's own deadline was {long_date(office)}. If it has lost its status, "
+            "so have all of its chapters."
+        ]
+    return [
+        f"The head office may lose its own status on {long_date(office)}, and all of its chapters "
+        f"theirs with it. That comes first. {_again(draft)}"
+    ]
 
 
 def _barred(draft: Draft, store: Store) -> int:
@@ -251,23 +301,25 @@ def _out_of_date(draft: Draft, store: Store, today: dt.date, newest: dt.date | N
         age = f"The IRS files here are from {long_date(newest)}" if newest else "No IRS files here"
         return [f"{age}, so someone may have filed since. Run: filed-in-time fetch"]
     if newest - draft.as_of > OLDEST_FILES:
-        return [f"It gives IRS files from {long_date(draft.as_of)}, too long ago. {_WRITE_AGAIN}"]
+        return [f"It gives IRS files from {long_date(draft.as_of)}, too long ago. {_again(draft)}"]
     if not draft.subjects:
-        return [f"It doesn't record which groups it's about. {_WRITE_AGAIN}"]
+        return [f"It doesn't record which groups it's about. {_again(draft)}"]
     if any(subject.due is None for subject in draft.subjects):
-        return [f"An older version wrote it, and its deadlines may be wrong. {_WRITE_AGAIN}"]
+        return [f"An older version wrote it, and its deadlines may be wrong. {_again(draft)}"]
     changed = store.out_of_date(draft.key, newest)
     if not changed:
         moved = sum(store.deadline(f"group:{s.ein}") not in (None, s.due) for s in draft.subjects)
         if not moved:
             return []
         which = "Its deadline" if len(draft.subjects) == 1 else f"The deadline of {moved} of them"
-        return [f"{which} has changed since this was written. {_WRITE_AGAIN}"]
+        return [f"{which} has changed since this was written. {_again(draft)}"]
+    if is_about_the_office(draft.message):
+        return [f"The head office has filed or left the IRS list since. {_again(draft)}"]
     if len(draft.subjects) == 1:
         return ["The group has filed or left the IRS list since, so it doesn't need this."]
     return [
         f"{changed} of its {len(draft.subjects)} groups have filed or left the IRS list since. "
-        f"{_WRITE_AGAIN}"
+        f"{_again(draft)}"
     ]
 
 

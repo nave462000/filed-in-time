@@ -273,7 +273,8 @@ def _parents(args: argparse.Namespace) -> None:
     screen = screening.load(args.data_dir)
     with open_store(args.data_dir) as store:
         first_sent = sending.due_a_reminder(store, args.today) if args.remind else None
-    _save(args, outreach.draft_parents(ranking, notes, _sender(args), screen, first_sent))
+        told = {d.key for d in store.drafts() if messages.is_about_the_office(d.message)}
+    _save(args, outreach.draft_parents(ranking, notes, _sender(args), screen, first_sent, told))
 
 
 def _sender(args: argparse.Namespace) -> messages.Sender:

@@ -7,7 +7,7 @@ import datetime as dt
 import io
 import os
 import zipfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 
 from filed_in_time import sources
@@ -48,7 +48,9 @@ def chapter(number: int, parent: str = "0042", **changes: object) -> Group:
 
 
 def head_office(number: int, parent: str = "0042", **changes: object) -> Group:
-    return chapter(number, parent, **({"chapter": "", "affiliation": "6"} | changes))
+    """One that's up to date itself."""
+    usual = {"chapter": "", "affiliation": "6", "last_return": Month(2025, 12)}
+    return chapter(number, parent, **(usual | changes))
 
 
 def write_irs_files(
@@ -60,6 +62,7 @@ def write_irs_files(
     lost: Iterable[int] = (),
     published: tuple[str, str] = ("2026-12-07", "2026-12-24"),
     barred: dict[int, str] | None = None,
+    closed: Collection[int] = (),
 ) -> Path:
     """Write today's list, the e-Postcards, last January's list and the revocations.
 
@@ -75,7 +78,10 @@ def write_irs_files(
         data_dir,
         sources.EPOSTCARDS,
         published[1],
-        [epostcard(f"{n:09d}", end) for n, end in (last_filed or {}).items()],
+        [
+            epostcard(f"{n:09d}", end, field_5="T" if n in closed else "F")
+            for n, end in (last_filed or {}).items()
+        ],
     )
     _write_zip(
         data_dir,
