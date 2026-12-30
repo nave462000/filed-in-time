@@ -15,7 +15,7 @@ from filed_in_time import messages
 from filed_in_time.messages import Message, Sender
 
 _FILE = resources.files("filed_in_time").joinpath("reviewed_answers.toml").read_text("utf-8")
-REVIEWED = "1f22624817952111eada3fc19c75e5d50de6f6889cc4cd3653598a3369e31546"
+REVIEWED = "e041c87916eb01b5ffb4b91e102753afda7a11d6d137c05fb7893b6e0c127d0c"
 """The SHA-256 of reviewed_answers.toml as last checked against irs.gov. A test compares them."""
 
 GAP = "[Your own answer to the rest goes here, or delete this line.]"
@@ -43,16 +43,36 @@ TEXTS = {
 }
 
 
+NOT_FOR_OFFICES = frozenset(
+    {"cost", "filed", "trouble", "file_for_us", "closed", "parent_files", "address"}
+)
+"""These say what to do about an e-Postcard. Most head offices need a longer form."""
+
+
 def write(
-    first: Message, chosen: Sequence[str], has_gap: bool, sender: Sender, as_of: dt.date
+    first: Message,
+    chosen: Sequence[str],
+    has_gap: bool,
+    sender: Sender,
+    as_of: dt.date,
+    to_office: bool = False,
 ) -> Message:
-    """An answer to someone who replied to `first`, made of the chosen texts in a fixed order."""
+    """An answer to someone who replied to `first`, made of the chosen texts in a fixed order.
+
+    `to_office` says whether they've heard from us about their head office's own status since. Then
+    a text that doesn't fit leaves a gap for the owner's own words.
+    """
+    to_office = to_office or messages.is_about_the_office(first)
+    if to_office:
+        has_gap = has_gap or not NOT_FOR_OFFICES.isdisjoint(chosen)
+        chosen = [key for key in chosen if key not in NOT_FOR_OFFICES]
+    steps = messages.OFFICE_INSTRUCTIONS if to_office else messages.INSTRUCTIONS
     parts = [
         "Hello,",
         "Thank you for writing back.",
         *(text.text for key, text in TEXTS.items() if key in chosen and key != "how"),
         *([GAP] if has_gap else []),
-        *([messages.INSTRUCTIONS] if "how" in chosen else []),
+        *([steps] if "how" in chosen else []),
         messages.about_us(
             "We first wrote because of what the public IRS files dated "
             f"{messages.long_date(as_of)} show.",

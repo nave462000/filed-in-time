@@ -5,9 +5,39 @@ as fraternities, veterans' groups, unions and youth sports leagues. Chapters sha
 exemption, and so its group number in the IRS files. The head office should know who runs each one
 today, which the IRS often doesn't.
 
+## When the head office itself is at risk
+
+If a head office loses its status, its group exemption ends, and [every chapter loses its status
+too](https://www.irs.gov/charities-non-profits/automatic-exemption-revocation-for-nonfiling-treatment-of-subordinates-in-group-rulings),
+even one that has filed every year.
+
+It happens. Between January 15 and December 7, 2026, 18 head offices lost their status and hadn't got
+it back. Eleven of them had chapters, 466 in all. In December, 2 of those chapters were still on the
+IRS's list, although only 53 had been revoked for missing filings of their own.
+
+So `filed-in-time parents` lists such head offices first. The email to one of them is about that and
+nothing else, because an organization hears from us once. If its own deadline has passed, it gets no
+email about its chapters either. They may all have lost their status with it.
+
+**If the IRS has given it more time,** for example after a storm, the email still names the original
+day. Nobody loses anything by filing early. Before each batch, look up the counties on [the IRS's list of
+disasters](https://www.irs.gov/newsroom/tax-relief-in-disaster-situations). If one has more time, say so in
+the `note` below, link the IRS's notice, and add "Please don't wait for it."
+
+On December 30, 2026 the command found 15 that are due by May 17, 2027, with 487 chapters. But it goes
+by the active list and the e-Postcards, and a long return can take months to show up there. Two of the
+15 had filed in November, by the IRS's index of electronic returns
+([2026](https://apps.irs.gov/pub/epostcard/990/xml/2026/index_2026.csv)), and a third showed new returns
+on its own website. That leaves 12 with 464 chapters. So the review page asks you to look each one up
+before you can approve an email to it.
+
+About half of them need this. We looked at 76 head offices that stood like this 6 to 11 weeks before a
+deadline in 2024, 2025 or 2026. On that day, 38 of them lost their status, and none of their 1,171
+chapters is still under them. 29 filed in time.
+
 ## Ranking
 
-`filed-in-time parents` sorts parents by the losses to expect:
+After those, it sorts parents by the losses to expect:
 
 > chapters at risk now × the share of that parent's at-risk chapters that lost their status last year
 
@@ -58,6 +88,7 @@ who_files = "chapters"          # or "head office", "group return", "unknown"
 recipient = "Membership desk"
 channel = "email"               # or "web form"
 address = "clubs@chess.example"
+note = "One more fact about this parent, if there is one."
 
   [[parent.evidence]]
   claim = "Each club files for itself"
@@ -70,6 +101,7 @@ by number where they have one, because the IRS name field sometimes holds a volu
 
 The wording is fixed. What to say about filing comes from
 [one text](../src/filed_in_time/filing_instructions.txt) checked against irs.gov on December 29,
-2026. A test fails if a word of it changes without a fresh review. Before a draft can go anywhere,
-`messages.problems()` checks that it still says who we are, that we aren't the IRS, what date the
-data is from and how to opt out, and that it links only to irs.gov and this project.
+2026, and from [another](../src/filed_in_time/office_instructions.txt) for head offices at risk,
+checked on December 30. A test fails if a word of either changes without a fresh review. Before a
+draft can go anywhere, `messages.problems()` checks that it still says who we are, that we aren't the
+IRS, what date the data is from and how to opt out, and that it links only to irs.gov and this project.

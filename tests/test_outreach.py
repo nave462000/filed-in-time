@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from fake_claude import ANSWER, NOT_FOUND, claim
-from made_up import TODAY, chapter, write_irs_files, write_lists
+from made_up import TODAY, chapter, head_office, write_irs_files, write_lists
 from test_research import TARGET
 
 from filed_in_time import outreach
@@ -85,6 +85,51 @@ def test_an_email_names_the_earlier_day_and_the_totals_go_by_the_rule(
     assert "| All | 1 | 1 | 0 |" in capsys.readouterr().out
 
 
+def test_a_head_office_in_danger_gets_an_email_about_that_instead(data: Path) -> None:
+    """An organization hears from us once, and this is what matters most."""
+    office = head_office(9, "0042", last_return=Month(2023, 8), filing_code="01")
+    now = [office, chapter(1, "0042"), chapter(3, "0042", last_return=Month(2025, 12))]
+    write_irs_files(data, now=now, last_filed={1: Month(2023, 12)})
+    note = "The Kite Association shares your address, and needs the same."
+    (data / "parents.toml").write_text(
+        NOTES.replace('chapters"\n', f'chapters"\nnote = "{note}"\n', 1)
+    )
+    run(data, "parents", "--draft", "--today", "2026-12-29")
+    with open_store(data) as store:
+        (draft,) = store.drafts()
+    assert draft.key == "parent:0042"
+    assert draft.due == dt.date(2027, 1, 15)
+    assert draft.subjects == (Subject("000000009", Month(2023, 8), dt.date(2027, 1, 15)),)
+    assert draft.message.subject.startswith("You and both of your clubs could lose")
+    assert f"\n\n{note}\n\n" in draft.message.body
+    assert "00-0000001" not in draft.message.body
+
+
+def test_a_head_office_in_danger_hears_from_us_even_if_all_its_chapters_are_fine(
+    data: Path,
+) -> None:
+    """They'd lose their status for something they haven't done."""
+    office = head_office(9, "0042", last_return=Month(2023, 8), filing_code="01")
+    write_irs_files(data, now=[office, chapter(1, "0042", last_return=Month(2025, 12))])
+    run(data, "parents", "--draft", "--today", "2026-12-29")
+    with open_store(data) as store:
+        (draft,) = store.drafts()
+    assert draft.message.subject.startswith("You and your club could lose")
+
+
+def test_says_nothing_about_chapters_if_their_head_office_is_too_late(
+    data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """They may all have lost their status with it, so filing for them may not help."""
+    office = head_office(9, "0042", last_return=Month(2022, 12), filing_code="01")
+    write_irs_files(data, now=[office, chapter(1, "0042")], last_filed={1: Month(2023, 12)})
+    run(data, "parents", "--draft", "--today", "2026-12-29")
+    with open_store(data) as store:
+        assert store.drafts() == []
+    run(data, "parents", "--today", "2026-12-29")
+    assert "Its head office is too late itself." in capsys.readouterr().out
+
+
 def test_names_no_chapter_that_an_authority_has_acted_against(data: Path) -> None:
     """The head office can't be asked to help one that has been barred."""
     chapters = [chapter(1, "0042"), chapter(3, "0042"), chapter(2, "0043")]
@@ -138,6 +183,9 @@ def test_drafting_again_never_overwrites_the_owners_own_wording(
     ("old", "new", "reason"),
     [
         ('who_files = "chapters"', 'who_files = "nobody"', "who_files must be one of"),
+        ("  checked = 2026-12-29", '  checked = 2026-12-29\n  note = "x"', "goes above it"),
+        ('  url = "https://chess.example/tax"\n', "", "evidence has a claim, a url and a"),
+        (NOTES, NOTES + NOTES, "0042: there are 2 entries for it"),
         ('address = "clubs@chess.example"', "", "address"),
         (NOTES[NOTES.index("  [[parent.evidence]]") :], "", "every parent needs evidence"),
     ],
@@ -178,6 +226,40 @@ def test_reminds_only_a_parent_that_has_not_answered(data: Path) -> None:
         first, reminder = store.drafts()
     assert reminder.key == "parent:0042:reminder"
     assert "We wrote to you about this on January 5, 2027." in reminder.message.body
+
+
+LATE, FINE = Month(2023, 9), Month(2025, 12)
+
+
+@pytest.mark.usefixtures("clock")
+@pytest.mark.parametrize(
+    ("before", "after", "reminder"),
+    [
+        (LATE, LATE, "We wrote to you about this on January 5, 2027. This is the only"),
+        (LATE, FINE, ""),  # It has filed, and we never mentioned the club that's still behind.
+        (FINE, LATE, "We wrote to you about some of your clubs on January 5, 2027. This is about"),
+        (LATE, Month(2021, 12), ""),  # It's too late.
+    ],
+)
+def test_a_reminder_fits_what_a_head_office_has_heard_and_done(
+    data: Path, before: Month, after: Month, reminder: str
+) -> None:
+    def files(last_return: Month) -> None:
+        office = head_office(9, "0042", last_return=last_return, tax_year_ends_in=9)
+        write_irs_files(data, now=[office, chapter(1, "0042")], last_filed={1: Month(2023, 12)})
+
+    files(before)
+    run(data, "parents", "--draft", "--today", "2027-01-05")
+    with open_store(data) as store:
+        (first,) = store.drafts()
+        store.start_send(first, "<1@x>")
+        store.finish_send("<1@x>", "sent")
+    files(after)
+    run(data, "parents", "--remind", "--today", "2027-02-01")
+    with open_store(data) as store:
+        found = [draft.message.body for draft in store.drafts() if draft.is_reminder]
+    assert len(found) == bool(reminder)
+    assert all(reminder in body for body in found)
 
 
 @pytest.mark.usefixtures("clock")

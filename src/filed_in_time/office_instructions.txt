@@ -1,0 +1,17 @@
+WHAT STOPS IT
+
+The IRS needs one of these two by the deadline:
+
+1. A complete return for your own organization, on Form 990 or 990-EZ. Best is the one that's due on the deadline. It's filed electronically, through a provider the IRS has approved: https://www.irs.gov/e-file-providers/exempt-organizations-and-other-tax-exempt-entities-modernized-e-file-mef-providers
+
+The IRS's system for that is closed around New Year. This page will say on which day in January it opens again: https://www.irs.gov/e-file-providers/modernized-e-file-mef-status
+
+2. Form 8868, if you can't file that return in time. It gives you six more months for it, counted from its original due date. You can mail it, even while the electronic system is closed. Keep proof of the day you mailed it: https://www.irs.gov/instructions/i8868
+
+A return for either of the two years before counts as well. But a 2023 form, for a year that began in 2023, can't be filed electronically any more. It has to go on paper, with a line at the top that section E of these instructions gives, and it has to reach the IRS by the deadline: https://www.irs.gov/instructions/i990
+
+A return with parts missing doesn't count, and neither does a group return for your chapters.
+
+Which return you need depends on your size: https://www.irs.gov/charities-non-profits/form-990-series-which-forms-do-exempt-organizations-file. If you normally take in $50,000 or less a year, that may be Form 990-N, the "e-Postcard". It's short, but Form 8868 doesn't work for it.
+
+If someone prepares your returns for you, please ask them first which way fits. The IRS answers questions from nonprofits at 877-829-5500.

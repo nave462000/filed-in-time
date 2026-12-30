@@ -2,7 +2,7 @@ import datetime as dt
 from pathlib import Path
 
 import pytest
-from made_up import MAY, TODAY, chapter, group, write_irs_files
+from made_up import MAY, TODAY, chapter, group, head_office, write_irs_files
 
 from filed_in_time import parents
 from filed_in_time.deadlines import Month
@@ -20,8 +20,8 @@ def ranking(tmp_path: Path) -> Ranking:
     write_irs_files(
         tmp_path,
         now=[
-            group(90, name="CHESS LEAGUE", affiliation="6", group_number="0042", filing_code="01"),
-            group(91, name="KITE ASSOCIATION", affiliation="8", group_number="0043"),
+            head_office(90, "0042", name="CHESS LEAGUE", filing_code="01"),
+            head_office(91, "0043", name="KITE ASSOCIATION", affiliation="8"),
             chapter(92, "0043", name="KITES GROUP RETURN", filing_code="03", last_return=None),
             *chess,
             *kites,
@@ -96,6 +96,97 @@ def test_a_parent_missing_from_the_list_goes_by_its_chapters_name(ranking: Ranki
 
 def test_finds_where_most_chapters_are_registered(ranking: Ranking) -> None:
     assert ranking.parents[0].shared_city() == ("Reno, NV", 2)
+
+
+def test_finds_head_offices_that_are_at_risk_themselves(tmp_path: Path) -> None:
+    """If one loses its status, all its chapters do, even those that filed."""
+    fine = Month(2025, 12)
+    now = [
+        head_office(90, "0042", last_return=Month(2023, 8), filing_code="01"),
+        head_office(91, "0043", last_return=FILED_2023, filing_code="01"),
+        head_office(92, "0044", last_return=FILED_2023, filing_code="01"),
+        head_office(93, "0045", last_return=FILED_2023),
+        head_office(94, "0046", last_return=FILED_2023),
+        head_office(95, "0047", last_return=FILED_2023, filing_code="06"),
+        head_office(96, "0048", last_return=FILED_2022),
+        head_office(97, "0049", last_return=Month(2024, 12)),
+        head_office(98, "0050", last_return=FILED_2023),
+        *[chapter(n, f"{41 + n:04d}", last_return=fine) for n in range(1, 9)],
+        *[chapter(n, "0044", last_return=fine) for n in (21, 22)],
+    ]
+    # Number 91 sent one long ago, 93 has filed since, and 94 has closed.
+    filed = {91: Month(2015, 12), 93: Month(2025, 12), 94: FILED_2023}
+    write_irs_files(tmp_path, now=now, last_filed=filed, closed=[94])
+    ranking = parents.rank(tmp_path, TODAY, MAY)
+    assert ranking.parents == [], "no chapter is behind itself"
+    found = [(p.group_number, p.chapters, p.office and p.office.due) for p in ranking.offices]
+    assert found == [("0042", 1, dt.date(2027, 1, 15)), ("0044", 3, MAY), ("0043", 1, MAY)]
+    private = parents.to_text(ranking, top=3)
+    assert "About to lose their own status, and all their chapters' with it:" in private
+    lines = [line.split() for line in private.splitlines() if line.startswith("2027-")]
+    assert [(line[0], line[1], line[-1]) for line in lines] == [
+        ("2027-01-15", "0042", "1"),
+        ("2027-05-17", "0044", "3"),
+        ("2027-05-17", "0043", "1"),
+    ]
+    totals = parents.totals_to_markdown(ranking, TODAY, MAY, top=1)
+    assert "about to lose their own status: 3. Their 5 chapters would lose theirs too" in totals
+    assert "EXAMPLE GROUP" not in totals
+
+
+@pytest.mark.parametrize(
+    ("today", "found", "is_too_late"),
+    [
+        (dt.date(2027, 1, 14), 1, False),
+        (dt.date(2027, 1, 15), 1, False),
+        (dt.date(2027, 1, 16), 0, True),
+    ],
+)
+def test_a_head_office_can_still_file_on_the_day_itself(
+    tmp_path: Path, today: dt.date, found: int, is_too_late: bool
+) -> None:
+    now = [head_office(90, "0042", last_return=Month(2023, 8)), chapter(1, "0042")]
+    write_irs_files(tmp_path, now=now, last_filed={1: FILED_2023})
+    ranking = parents.rank(tmp_path, today, MAY)
+    assert len(ranking.offices) == found
+    assert [parent.is_too_late for parent in ranking.parents] == [is_too_late]
+
+
+def test_goes_by_the_earlier_one_if_a_group_number_has_two_head_offices(tmp_path: Path) -> None:
+    offices = [
+        head_office(n, "0042", last_return=last)
+        for n, last in ((90, FILED_2023), (91, Month(2023, 8)), (92, FILED_2023))
+    ]
+    write_irs_files(tmp_path, now=[*offices, chapter(1, "0042", last_return=Month(2025, 12))])
+    (parent,) = parents.rank(tmp_path, TODAY, MAY).offices
+    assert parent.office
+    assert parent.office.due == dt.date(2027, 1, 15)
+
+
+def test_a_message_names_the_earlier_day_for_a_head_office_too(tmp_path: Path) -> None:
+    """It has changed its tax year. The rule says November, and its old month says May."""
+    now = [head_office(90, "0042", last_return=FILED_2023, tax_year_ends_in=6), chapter(1, "0042")]
+    write_irs_files(tmp_path, now=now)
+    assert not parents.rank(tmp_path, TODAY, MAY).offices
+    (parent,) = parents.rank(tmp_path, TODAY, MAY, is_for_messages=True).offices
+    assert parent.office
+    assert parent.office.due == MAY
+
+
+def test_a_head_office_is_judged_by_its_newest_filing_of_any_kind(tmp_path: Path) -> None:
+    """It may have sent an e-Postcard before it grew, or have changed its tax year."""
+    now = [
+        head_office(90, "0042", last_return=None),
+        head_office(91, "0043", last_return=Month(2024, 10), tax_year_ends_in=12),
+        head_office(92, "0044", last_return=None),
+        *[chapter(n, f"{41 + n:04d}", last_return=Month(2025, 12)) for n in (1, 2, 3)],
+    ]
+    write_irs_files(tmp_path, now=now, last_filed={90: FILED_2023})
+    offices = parents.rank(tmp_path, TODAY, MAY).offices
+    assert [(p.group_number, p.office and p.office.due) for p in offices] == [
+        ("0042", MAY),
+        ("0043", MAY),
+    ]
 
 
 def test_uses_the_older_file_date(ranking: Ranking) -> None:

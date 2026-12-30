@@ -17,7 +17,7 @@ from conftest import SENT_AT
 from fake_claude import ANSWER
 from made_up import DECEMBER_2023, MAY, chapter, group, head_office, write_irs_files, write_lists
 from test_mail import SENDER, SETTINGS
-from test_messages import at_risk, parent
+from test_messages import at_risk, parent, write_to_office
 from test_research import TARGET
 from test_store import DRAFT, ask_to_stop, bounce_back
 
@@ -944,12 +944,149 @@ def test_nothing_goes_to_a_head_office_that_cannot_be_looked_up(tmp_path: Path) 
             assert (gone in why(store, draft)) is is_gone
 
 
-def test_nothing_goes_out_unless_the_lists_are_recent(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("last_return", "epostcard", "said"),
+    [
+        (Month(2023, 8), None, "The head office may lose its own status on January 15, 2027"),
+        (DECEMBER_2023, None, "The head office may lose its own status on May 17, 2027"),
+        (Month(2022, 8), None, "The head office's own deadline was January 15, 2026."),
+        (Month(2024, 6), None, ""),  # It has until November, and its chapters only until May.
+        (Month(2025, 8), None, ""),
+        (Month(2023, 8), Month(2025, 8), ""),  # The list doesn't show that one yet.
+    ],
+)
+def test_an_email_about_chapters_waits_if_their_head_office_comes_first(
+    tmp_path: Path, last_return: Month, epostcard: Month | None, said: str
+) -> None:
+    office = head_office(9, last_return=last_return)
+    filed = {1: DECEMBER_2023} | ({9: epostcard} if epostcard else {})
+    write_irs_files(tmp_path, now=[office, chapter(1)], last_filed=filed)
+    about_chapters = READY._replace(subjects=(ONE,))
+    about_itself = about_chapters._replace(
+        subjects=(Subject(office.ein, last_return, MAY),), message=write_to_office()
+    )
+    with open_store(tmp_path) as store:
+        add(store, about_chapters)
+        sending.refresh_standings(tmp_path, store)
+        reasons = why(store, about_chapters)
+        assert said in reasons
+        assert ("head office" in reasons) is bool(said)
+        assert "The head office" not in why(store, about_itself)
+
+
+@pytest.mark.parametrize(
+    ("offices", "waits"),
+    [
+        ([head_office(9, last_return=Month(2023, 9))], True),  # In February, between the two.
+        ([head_office(9, last_return=Month(2023, 9), filing_code="06")], False),  # A church.
+        ([head_office(n, last_return=Month(2023, m)) for n, m in ((7, 12), (8, 9), (9, 12))], True),
+    ],
+)
+def test_a_head_office_comes_first_if_any_chapter_is_due_after_it(
+    tmp_path: Path, offices: list[Group], waits: bool
+) -> None:
+    august = Subject("000000001", Month(2023, 8), dt.date(2027, 1, 15))
+    now = [*offices, chapter(1, last_return=august.last_filed), chapter(2)]
+    write_irs_files(tmp_path, now=now, last_filed={1: august.last_filed, 2: DECEMBER_2023})
+    draft = READY._replace(subjects=(august, TWO))
+    with open_store(tmp_path) as store:
+        add(store, draft)
+        sending.refresh_standings(tmp_path, store)
+        assert ("its own status on February 16, 2027" in why(store, draft)) is waits
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        head_office(9, last_return=Month(2025, 8)),
+        head_office(9, last_return=Month(2023, 8), filing_code="06"),  # It never had to file.
+    ],
+)
+def test_an_email_about_chapters_can_go_out_once_their_head_office_is_safe(
+    tmp_path: Path, later: Group
+) -> None:
+    with open_store(tmp_path) as store:
+        add(store, READY._replace(subjects=(ONE,)))
+        for office, waits in ((head_office(9, last_return=Month(2023, 8)), True), (later, False)):
+            write_irs_files(tmp_path, now=[office, chapter(1)], last_filed={1: DECEMBER_2023})
+            store.save_standings({ONE.ein: STILL})  # So it looks again, though no date changed.
+            sending.refresh_standings(tmp_path, store)
+            assert ("The head office may lose its own status" in why(store)) is waits
+
+
+def test_a_head_office_that_has_closed_gets_no_email_about_its_chapters(tmp_path: Path) -> None:
+    now = [head_office(9), chapter(1)]
+    write_irs_files(
+        tmp_path, now=now, last_filed={1: DECEMBER_2023, 9: Month(2025, 12)}, closed=[9]
+    )
+    with open_store(tmp_path) as store:
+        add(store, READY._replace(subjects=(ONE,)))
+        sending.refresh_standings(tmp_path, store)
+        assert "its head office has told the IRS that it has closed" in why(store)
+
+
+def test_an_email_to_a_head_office_waits_if_its_deadline_has_changed(tmp_path: Path) -> None:
+    """Now it's due on February 16, by the month its tax year ends in."""
+    september, january = Month(2023, 9), dt.date(2027, 1, 15)
+    office = head_office(9, last_return=september)
+    write_irs_files(tmp_path, now=[office, chapter(1)])
+    changed = "Its deadline has changed since this was written. Write it again with --draft"
+    with open_store(tmp_path) as store:
+        for due, waits in ((january, True), (dt.date(2027, 2, 16), False)):
+            about = (Subject(office.ein, september, due),)
+            store.save([READY._replace(subjects=about, message=write_to_office())], replace=True)
+            sending.refresh_standings(tmp_path, store)
+            assert (changed in why(store, store.drafts()[0])) is waits
+
+
+def test_an_email_to_a_head_office_has_its_own_last_days(store: Store) -> None:
+    """Writing it again wouldn't help. And the IRS changes what its system takes each December."""
+    draft = READY._replace(message=write_to_office(), due=dt.date(2028, 1, 18))
+    for today, passed, outdated in (
+        (dt.date(2027, 11, 30), False, False),
+        (dt.date(2027, 12, 1), False, True),
+        (dt.date(2028, 1, 18), True, True),
+    ):
+        reasons = why(store, draft, today)
+        assert ("Its deadline has passed." in reasons) is passed
+        assert ("Its advice is out of date by now" in reasons) is outdated
+        assert "deadline has passed. Write it again" not in reasons
+
+
+def test_says_how_to_write_a_reminder_again(store: Store) -> None:
+    late = MAY + dt.timedelta(days=1)
+    assert "deadline has passed. Write it again with --draft --replace." in why(store, READY, late)
+    reminder = READY._replace(key=READY.key + REMINDER)
+    assert "passed. Write it again with --remind --replace." in why(store, reminder, late)
+
+
+def test_a_head_office_that_has_sent_an_e_postcard_since_hears_nothing_more(tmp_path: Path) -> None:
+    """Most of them file a longer form. A small one doesn't have to."""
+    office = head_office(9, last_return=Month(2023, 8))
+    draft = READY._replace(
+        subjects=(Subject(office.ein, Month(2023, 8), dt.date(2027, 1, 15)),),
+        message=write_to_office(),
+    )
+    with open_store(tmp_path) as store:
+        add(store, draft)
+        for filed, waits in (({}, False), ({9: Month(2025, 8)}, True)):
+            write_irs_files(tmp_path, now=[office, chapter(1)], last_filed=filed)
+            store.save_standings({ONE.ein: STILL, office.ein: STILL})  # So it looks again.
+            sending.refresh_standings(tmp_path, store)
+            assert ("The head office has filed or left the IRS list" in why(store, draft)) is waits
+
+
+@pytest.mark.parametrize("about_the_office", [False, True])
+def test_nothing_goes_out_unless_the_lists_are_recent(
+    tmp_path: Path, about_the_office: bool
+) -> None:
     """The state may not have changed its list for months. What counts is when we last looked."""
     old = "hasn't been checked against recent lists"
-    write_irs_files(tmp_path, now=[head_office(9), chapter(1)], last_filed={1: DECEMBER_2023})
+    office = head_office(9, last_return=Month(2023, 8) if about_the_office else Month(2025, 12))
+    write_irs_files(tmp_path, now=[office, chapter(1)], last_filed={1: DECEMBER_2023})
     with open_store(tmp_path) as store:
-        store.save([READY._replace(subjects=(ONE,))])
+        message = write_to_office() if about_the_office else READY.message
+        store.save([READY._replace(subjects=(ONE,), message=message)])
         assert old in why(store), "it was never looked up"
         for checked, waits in (("2026-11-20", True), ("2026-11-21", False)):
             write_lists(tmp_path, {}, published="2026-06-01", checked=checked)
