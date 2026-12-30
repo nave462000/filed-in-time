@@ -60,6 +60,8 @@ def test_the_worst_of_several_lists_counts(tmp_path: Path) -> None:
     club = ("GARDEN CLUB", "FRESNO")
     write_lists(tmp_path, {1: "Delinquent"}, barred_by_name=[(*club, "CA", ORDER)])
     assert reason(tmp_path) == Reason.ORDERED
+    write_lists(tmp_path, {1: "Suspended"}, barred_by_name=[(*club, "CA", "Delinquent")])
+    assert reason(tmp_path) == Reason.BARRED
     write_lists(tmp_path, {1: "Delinquent"}, revoked=[club])
     screening.own_list(tmp_path).write_text("00-0000001\n")
     assert reason(tmp_path) == Reason.REVOKED
