@@ -12,7 +12,7 @@ from test_research import TARGET
 
 from filed_in_time import pages, survey
 from filed_in_time.pages import PageCheck
-from filed_in_time.store import HandCheck, Store, open_store
+from filed_in_time.store import Finding, HandCheck, Store, open_store
 
 TARGETS = [TARGET._replace(ein=f"{n:09d}", name=f"CLUB NUMBER {n}") for n in range(1, 11)]
 
@@ -161,10 +161,40 @@ def test_totals_count_results_and_name_no_one(store: Store) -> None:
     assert "| - by email | 1 | 25% |" in totals
     assert "| A contact, but doubtful | 1 | 25% |" in totals
     assert "| - the group has closed | 1 | 25% |" in totals
-    assert "- Wrong group: 1\n- Contacts that hold up: 1 of 2" in totals
+    assert "- Wrong group: 1\n- Contacts with high confidence that hold up: 1 of 2\n\n" in totals
     assert "$0.12 for 4 groups: $0.03 each" in totals
     assert "CLUB NUMBER" not in totals
     assert "garden.example" not in totals
+
+
+def test_the_success_rate_is_given_for_each_level_of_confidence() -> None:
+    """The clearest contacts are checked first, so one number for all would look too good."""
+    checks = [
+        ("high", HandCheck("yes", "yes", "", TODAY)),
+        ("high", HandCheck("yes", "yes", "", TODAY, left_out=True)),
+        ("high", HandCheck("no", "yes", "it reaches somebody else", TODAY)),
+        ("high", HandCheck("yes", "unsure", "", TODAY)),
+        ("medium", HandCheck("yes", "yes", "", TODAY)),
+        ("medium", HandCheck("yes", "no", "", TODAY)),
+        ("medium", HandCheck("unsure", "yes", "", TODAY)),
+        ("medium", None),
+    ]
+    findings = [
+        Finding(
+            TARGET,
+            {**ANSWER, "contact": {**ANSWER["contact"], "confidence": level}},
+            {},
+            check,
+            TODAY,
+        )
+        for level, check in checks
+    ]
+    lines = survey.hand_checked(findings)
+    assert "- Wrong group: 1" in lines
+    assert [line for line in lines if "hold up" in line] == [
+        "- Contacts with high confidence that hold up: 2 of 4",
+        "- Contacts with medium confidence that hold up: 1 of 3",
+    ]
 
 
 def test_new_research_discards_the_old_hand_check(store: Store) -> None:

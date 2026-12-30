@@ -214,7 +214,11 @@ def hand_checked(findings: Sequence[Finding]) -> list[str]:
         return []
     with_contact = [f for f in checked if f.answer["contact"]]
     wrong = sum(f.hand_check.same_group == "no" for f in checked if f.hand_check)
-    good = sum(f.hand_check.usable == "yes" for f in with_contact if f.hand_check)
+    by_confidence: dict[str, list[bool]] = {"high": [], "medium": [], "low": []}
+    for finding in with_contact:
+        # Whether the owner would rather not write to a group says nothing about its contact.
+        holds = finding.hand_check is not None and finding.hand_check[:2] == ("yes", "yes")
+        by_confidence[finding.answer["contact"]["confidence"]].append(holds)
     return [
         "## Checked by hand",
         "",
@@ -222,6 +226,13 @@ def hand_checked(findings: Sequence[Finding]) -> list[str]:
         f"{len(with_contact)} of them with a contact.",
         "",
         f"- Wrong group: {wrong}",
-        f"- Contacts that hold up: {good} of {len(with_contact)}",
+        *(
+            f"- Contacts with {level} confidence that hold up: {sum(held)} of {len(held)}"
+            for level, held in by_confidence.items()
+            if held
+        ),
+        "",
+        "After a random ten, those with high confidence are checked first. So these numbers don't "
+        "say how all contacts would do.",
         "",
     ]
