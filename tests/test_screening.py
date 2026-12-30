@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import zipfile
 from collections.abc import Callable
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -29,10 +30,11 @@ def reason(
         ("Suspended", Reason.BARRED),
         ("Revoked", Reason.BARRED),
         (ORDER, Reason.ORDERED),
-        ("Delinquent", ""),
+        ("Delinquent", Reason.DELINQUENT),
+        ("Whatever comes next", Reason.DELINQUENT),
     ],
 )
-def test_leaves_out_who_may_not_operate_unless_only_a_form_is_missing(
+def test_leaves_out_everyone_who_may_not_operate_in_california(
     tmp_path: Path, status: str, why: str
 ) -> None:
     write_lists(tmp_path, barred={1: status, 2: "Revoked"})
@@ -40,17 +42,34 @@ def test_leaves_out_who_may_not_operate_unless_only_a_form_is_missing(
     assert reason(tmp_path, state="NV") == why, "some groups elsewhere are registered there"
 
 
-@pytest.mark.parametrize("first", [ORDER, "Revoked", "Delinquent"])
-def test_the_worst_of_several_entries_counts(tmp_path: Path, first: str) -> None:
+@pytest.mark.parametrize("statuses", permutations([ORDER, "Revoked", "Delinquent"]))
+def test_the_worst_of_several_entries_counts(tmp_path: Path, statuses: tuple[str, ...]) -> None:
     """A group can have one for each registration it ever had, in any order."""
-    write_lists(tmp_path, barred={})
     rows = {ORDER: f"{ORDER},,", "Revoked": "Listed,Revoked,", "Delinquent": "Listed,Delinquent,"}
-    in_order = [rows[first], *(row for status, row in rows.items() if status != first)]
-    path = sources.latest(sources.BARRED_IN_CALIFORNIA, tmp_path).path
-    lines = [f"{row}00-0000001,ANY,FRESNO,CA" for row in in_order]
     header = "Entity Status,Registration Status,FEIN,Entity Name,City,State"
-    path.write_text("\n".join([header, *lines]))
+    write_lists(tmp_path, barred={})
+    path = sources.latest(sources.BARRED_IN_CALIFORNIA, tmp_path).path
+    for left, worst in ((statuses, Reason.ORDERED), (set(statuses) - {ORDER}, Reason.BARRED)):
+        lines = [f"{rows[status]}00-0000001,ANY,FRESNO,CA" for status in statuses if status in left]
+        path.write_text("\n".join([header, *lines]))
+        assert reason(tmp_path) == worst
+
+
+def test_the_worst_of_several_lists_counts(tmp_path: Path) -> None:
+    """Late paperwork says the least about a group, so it's only given if nothing else is known."""
+    club = ("GARDEN CLUB", "FRESNO")
+    write_lists(tmp_path, {1: "Delinquent"}, barred_by_name=[(*club, "CA", ORDER)])
     assert reason(tmp_path) == Reason.ORDERED
+    write_lists(tmp_path, {1: "Suspended"}, barred_by_name=[(*club, "CA", "Delinquent")])
+    assert reason(tmp_path) == Reason.BARRED
+    write_lists(tmp_path, {1: "Delinquent"}, revoked=[club])
+    screening.own_list(tmp_path).write_text("00-0000001\n")
+    assert reason(tmp_path) == Reason.REVOKED
+    assert reason(tmp_path, "ANOTHER CLUB") == Reason.DELINQUENT
+    write_lists(tmp_path, {1: "Suspended"}, sanctioned=["GARDEN CLUB"], excluded=["GARDEN CLUB"])
+    assert reason(tmp_path) == Reason.SANCTIONED
+    write_lists(tmp_path, {1: "Suspended"}, excluded=["GARDEN CLUB"])
+    assert reason(tmp_path) == Reason.EXCLUDED
 
 
 @pytest.mark.parametrize(
@@ -217,7 +236,6 @@ def test_the_tax_board_cuts_long_town_names_off(tmp_path: Path, listed: str, our
     ("source", "change"),
     [
         (sources.BARRED_IN_CALIFORNIA, lambda text: text.splitlines()[0]),
-        (sources.BARRED_IN_CALIFORNIA, lambda text: text.replace("Suspended", "On hold")),
         (sources.REVOKED_IN_CALIFORNIA, lambda text: text.splitlines()[0]),
         (sources.SANCTIONED, lambda text: text.replace("Security,,", "Security,Vessel,")),
         (sources.EXCLUDED_FROM_HEALTH_CARE, lambda text: text.replace("MADE UP CLINIC", "")),

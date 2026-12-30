@@ -197,8 +197,7 @@ def reasons_to_wait(
         reasons.append(f"Its first deadline has passed. {_WRITE_AGAIN}")
     if whom == "parent" and (barred := _barred(draft, store)):
         reasons.append(
-            f"{barred} of its {len(draft.subjects)} groups are left out now, because an authority "
-            f"has acted against them. {_WRITE_AGAIN}"
+            f"Left out by now: {barred} of its {len(draft.subjects)} groups. {_WRITE_AGAIN}"
         )
     reasons += _out_of_date(draft, store, today, newest)
     reasons += trial.reasons_to_wait(draft, store, today)

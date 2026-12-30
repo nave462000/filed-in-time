@@ -17,10 +17,10 @@ its sources before anyone is written to.**
 
 ## The free way: the group's own website
 
-Small groups can give the IRS their web address with each e-Postcard. Leaving out those we [don't
-write to](screening.md), 21,906 single groups have the May 17, 2027 deadline, and 4,510 of them gave a
-site of their own. Many of those addresses are dead by now, and some have been bought by strangers,
-so the code has to be hard to please. A contact counts only if the site:
+Small groups can give the IRS their web address with each e-Postcard. When the code ran, 21,906 single
+groups had the May 17, 2027 deadline and weren't among those we [don't write to](screening.md), and
+4,510 of them had given a site of their own. Many of those addresses are dead by now, and some have
+been bought by strangers, so the code has to be hard to please. A contact counts only if the site:
 
 - **Shows the group's whole name.** Spelling may differ, so "SeaGlass" matches "SEA GLASS". A domain
   name alone isn't enough, because a parked page shows that too.
@@ -53,7 +53,8 @@ the code doesn't look for another way in. Each site is read once, unless part of
 On December 29, 2026 it read the sites of 4,489 groups and found a contact for 601 of them, or 13%:
 507 email addresses and 94 forms. For most of the others, the site no longer opens or no longer
 shows the group's name. Claude read a random 40 of the contacts against their pages, and one was a
-site that somebody else had taken over ([all the numbers](../results/2026-12-29-websites.md)).
+site that somebody else had taken over ([all the numbers](../results/2026-12-29-websites.md)). Six
+have been left out since, because California calls those charities "delinquent".
 
 ## The paid way: one bounded call to Claude
 
