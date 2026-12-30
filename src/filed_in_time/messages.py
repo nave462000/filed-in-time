@@ -123,7 +123,7 @@ def to_parent(
     request = HOW_CHAPTERS_FILE[who_files].format(
         chapter=chapter,
         chapters=chapters,
-        last_filed=listed[0].last_filed.year,
+        last_filed=" or ".join(map(str, sorted({c.last_filed.year for c in listed}))),
         lost=parent.lost,
         lost_on=long_date(loss_deadline(BACKTEST_LAST_FILED).due),
     )

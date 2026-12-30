@@ -1,6 +1,6 @@
 # Parent organizations
 
-Of the groups with a deadline by May 17, 2027, 2,650 are chapters of 518 parent organizations, such
+Of the groups with a deadline by May 17, 2027, 2,629 are chapters of 515 parent organizations, such
 as fraternities, veterans' groups, unions and youth sports leagues. Chapters share their parent's group
 exemption, and so its group number in the IRS files. The head office should know who runs each one
 today, which the IRS often doesn't.
@@ -18,7 +18,7 @@ A parent that had no chapters at risk last year gets the share for all parents, 
 rest on a handful of chapters, so we also tried pulling the thin ones toward 52%. The order moved,
 but the top ten were the same ten.
 
-The top ten account for 42% of the expected losses ([totals](../results/2026-12-29-parents.md)).
+The top ten account for 42% of the expected losses ([totals](../results/2026-12-30-parents.md)).
 Names stay out of this repository. The command prints them locally.
 
 ## What the top ten look like up close
@@ -38,7 +38,7 @@ For each, we read the parent's own guidance for chapters and its latest Form 990
   May. The return was filed under the parent's own EIN, and the IRS says a group return
   [needs a separate one](https://www.irs.gov/irb/2026-04_IRB#REV-PROC-2026-8) (Rev. Proc. 2026-8,
   section 4.07). So that email asks a question instead of telling them to file.
-- **Some can't wait for May.** 101 chapters at three of the ten are due by March 15, 2027.
+- **Some can't wait for May.** 102 chapters at three of the ten are due by March 15, 2027.
 
 There's another reason to write early. New IRS rules give existing parents until January 22, 2027 to
 confirm that every chapter is still affiliated with them (Rev. Proc. 2026-8, section 12.02), so head

@@ -82,8 +82,16 @@ def test_leaves_out_what_may_be_a_persons_name() -> None:
 def test_a_parent_that_files_a_group_return_gets_a_question_not_instructions() -> None:
     body = write("group return").body
     assert "so they may be fine" in body
+    assert "They still list these as last filing for 2023, and" in body
     assert f"4 of your other clubs lost their status on {LOST:%B} {LOST.day}, {LOST.year}" in body
     assert "HOW TO FILE" not in body
+
+
+def test_a_question_about_a_group_return_gives_every_last_year() -> None:
+    """Chapters with the same deadline can have filed for different years."""
+    earlier = at_risk(2)._replace(last_filed=Month(2022, 10))
+    body = write("group return", at_risk(1), earlier, at_risk(3)).body
+    assert "They still list these as last filing for 2022 or 2023, and" in body
 
 
 def test_points_out_patterns_the_head_office_may_not_see() -> None:

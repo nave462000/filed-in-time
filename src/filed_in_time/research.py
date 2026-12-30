@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from filed_in_time import claude, irs, risk, sources
 from filed_in_time.claude import Reply
-from filed_in_time.deadlines import Month, loss_deadline
+from filed_in_time.deadlines import Month, could_lose_status
 from filed_in_time.risk import Status
 
 if TYPE_CHECKING:
@@ -199,14 +199,19 @@ def find_targets(
     filings = {
         filing.ein: filing
         for filing in irs.read_filings(epostcards.path)
-        if today <= loss_deadline(filing.year_end).due == due
+        if today <= due and could_lose_status(filing.year_end, due, due)
     }
     active = [sources.latest(source, data_dir) for source in sources.ACTIVE_LIST]
     as_of = min(epostcards.published, *(file.published for file in active))
     targets = []
     for group in irs.read_groups(file.path for file in active):
         filing = filings.get(group.ein)
-        if filing and state in (None, group.state) and risk.assess(filing, group) is Status.AT_RISK:
+        if (
+            filing
+            and state in (None, group.state)
+            and risk.assess(filing, group) is Status.AT_RISK
+            and risk.loss_date(filing, group) == due
+        ):
             targets.append(
                 Target(
                     ein=group.ein,

@@ -208,6 +208,7 @@ def write_list(data_dir: Path, source: Source, published: str, groups: Sequence[
                 "TAX_PERIOD",
                 "RULING",
                 "NTEE_CD",
+                "ACCT_PD",
             ]
         )
         for g in groups:
@@ -215,6 +216,7 @@ def write_list(data_dir: Path, source: Source, published: str, groups: Sequence[
                 (
                     g.ein, g.name, g.chapter, g.city, g.state, g.group_number, g.affiliation,
                     g.filing_code, month(g.last_return), f"{g.recognized or 0}01", g.category,
+                    g.tax_year_ends_in or "",
                 )
             )  # fmt: skip
     return path

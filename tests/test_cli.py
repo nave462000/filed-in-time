@@ -1,5 +1,6 @@
 """Run the real commands on the made-up files."""
 
+import datetime as dt
 import time
 import zipfile
 from pathlib import Path
@@ -8,6 +9,8 @@ import pytest
 from conftest import CANARY, FIXTURES
 from made_up import (
     DECEMBER_2023,
+    MAY,
+    TODAY,
     chapter,
     epostcard,
     group,
@@ -18,10 +21,11 @@ from made_up import (
 from test_research import TARGET
 from test_visit import Web
 
-from filed_in_time import pages, research, sources, survey, visit, websites
+from filed_in_time import pages, report, research, sources, survey, visit, websites
 from filed_in_time.cli import main
 from filed_in_time.deadlines import Month
 from filed_in_time.research import Target
+from filed_in_time.risk import Status
 from filed_in_time.sources import CachedFile, Source
 from filed_in_time.store import open_store
 
@@ -34,6 +38,25 @@ def test_report(data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     run(data_dir, "report", "--today", "2026-12-29")
     output = capsys.readouterr().out
     assert output == (FIXTURES / "expected-report.md").read_text()
+
+
+def test_the_report_goes_by_the_tax_year_a_group_has_now(tmp_path: Path) -> None:
+    """By their old months, the first two would be due in March 2028, and the third in May 2027."""
+    october = Month(2024, 10)
+    now = [group(n, last_return=october, tax_year_ends_in=12) for n in (1, 2)]
+    now += [group(3, tax_year_ends_in=11), group(4, tax_year_ends_in=6)]
+    filed = {1: october, 2: october, 3: DECEMBER_2023, 4: DECEMBER_2023}
+    filed[5] = october  # This one isn't on the list any more, and wouldn't be due until 2028.
+    write_irs_files(tmp_path, now=now, last_filed=filed)
+    found = report.build(tmp_path, TODAY, "CA")
+    assert dict(found.at_risk) == {MAY: 2, dt.date(2027, 11, 15): 1}
+    assert dict(found.statuses) == {Status.AT_RISK: 3}
+    assert (found.stand_in, found.stand_in_matches) == (2, 0), "none of those is due in May"
+
+
+def test_a_share_is_never_all_of_them_if_one_is_missing() -> None:
+    parts = [(999, 1000), (1000, 1000), (1, 3), (0, 5), (0, 0)]
+    assert [report._share(*part) for part in parts] == ["99%", "100%", "33%", "0%", "n/a"]
 
 
 def test_the_report_names_no_one(data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
