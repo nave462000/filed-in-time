@@ -270,6 +270,27 @@ def draft_group(finding: Finding) -> Draft:
     return draft
 
 
+@pytest.mark.parametrize(
+    ("quote", "address", "shown"),
+    [
+        (PageCheck.FOUND, PageCheck.FOUND, PageCheck.FOUND),
+        (PageCheck.FOUND, PageCheck.MISSING, PageCheck.MISSING),
+        (PageCheck.FOUND, PageCheck.OPENS, PageCheck.OPENS),  # A web form has no address to find.
+        (PageCheck.MISSING, PageCheck.FOUND, PageCheck.MISSING),
+        (PageCheck.MISSING, PageCheck.OPENS, PageCheck.MISSING),
+        (PageCheck.UNREADABLE, PageCheck.UNREADABLE, PageCheck.UNREADABLE),
+        ("", PageCheck.FOUND, ""),
+        (PageCheck.FOUND, "", ""),
+    ],
+)
+def test_never_shows_a_quote_as_found_only_because_the_address_was(
+    quote: str, address: str, shown: str
+) -> None:
+    checks = {"claims": [PageCheck.FOUND, PageCheck.FOUND, quote], "contact": address}
+    draft = draft_group(FOUND._replace(page_checks=checks))
+    assert [item.page_check for item in draft.evidence] == ["found on the page"] * 2 + [shown]
+
+
 def test_drafts_a_message_to_a_group_with_the_evidence_behind_it() -> None:
     draft = draft_group(FOUND)
     assert draft.key == "group:000000001"

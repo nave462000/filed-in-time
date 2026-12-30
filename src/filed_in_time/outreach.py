@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 from filed_in_time import messages, survey
 from filed_in_time.messages import Sender
+from filed_in_time.pages import PageCheck
 from filed_in_time.parents import Ranking
 from filed_in_time.risk import Status
 from filed_in_time.screening import Screen
@@ -120,6 +121,10 @@ def draft_parents(
     return drafts
 
 
+_WORST_FIRST = ("", PageCheck.MISSING, PageCheck.UNREADABLE, PageCheck.OPENS, PageCheck.FOUND)
+"""What the check of a page can say. Blank means that nobody has looked."""
+
+
 def draft_groups(
     findings: list[Finding],
     sender: Sender,
@@ -155,9 +160,10 @@ def draft_groups(
         first = first_sent[key] if first_sent is not None else None
         name = " ".join((finding.answer["name"] or messages.tidy_name(target.name)).split())
         host = _host(contact["evidence"]["url"]) or "its website"
-        # The contact comes last among the claims. What matters is whether it's on the page itself.
+        # The contact comes last among the claims. Its quote and the address both have to be there.
         *others, last = finding.evidence()
-        evidence = (*others, last._replace(page_check=finding.page_checks["contact"] or ""))
+        checks = (last.page_check, finding.page_checks["contact"] or "")
+        evidence = (*others, last._replace(page_check=min(checks, key=_WORST_FIRST.index)))
         drafts.append(
             Draft(
                 key=key + REMINDER if first else key,
