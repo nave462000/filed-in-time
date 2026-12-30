@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import statistics
 import textwrap
 import urllib.parse
 from collections.abc import Container, Iterable, Mapping, Sequence
@@ -21,6 +22,7 @@ from filed_in_time.store import (
     Kind,
     SavedReply,
     Sent,
+    Source,
 )
 
 NOBODY = "nobody"
@@ -430,7 +432,10 @@ def _link(url: str, quote: str = "") -> Html:
 
     With a quote, the browser goes straight to those words on the page and marks them.
     """
-    parts = urllib.parse.urlsplit(url)
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:  # Such as "http://[garden".
+        return fill("<span>{url}</span>", url=url)
     if parts.scheme not in ("http", "https"):
         return fill("<span>{url}</span>", url=url)
     words = quote.split()
@@ -681,28 +686,80 @@ words</label></fieldset>
 
 
 def next_to_check(
-    findings: Sequence[Finding], left_out: Container[str], after: str = ""
+    findings: Sequence[Finding],
+    left_out: Container[str],
+    after: str = "",
+    put_off: Container[str] = (),
 ) -> Finding | None:
-    """The next result with a contact that nobody has checked, starting over at the end."""
+    """The next result with a contact that nobody has checked, starting over at the end.
+
+    The first ten come up in the list's random order, so that they say something about the rest.
+    After those, the ones with high confidence come first, because they're the quickest to check.
+    Phone numbers come last. Those in `put_off` were opened before and left, so they can wait.
+    """
     eins = [finding.target.ein for finding in findings]
     start = eins.index(after) + 1 if after in eins else 0
-    waiting = (
+    waiting = [
         finding
         for finding in (*findings[start:], *findings[:start])
         if finding.hand_check is None
         and survey.is_usable(finding.answer)
         and finding.organization_key not in left_out
+    ]
+    if sum(finding.hand_check is not None for finding in findings) >= FAIR_START:
+        waiting.sort(
+            key=lambda finding: (
+                not survey.can_be_written_to(finding.answer),
+                finding.answer["contact"]["confidence"] != "high",
+            )
+        )
+    waiting.sort(key=lambda finding: finding.target.ein in put_off)
+    return waiting[0] if waiting else None
+
+
+FAIR_START = 10
+
+
+def pace(times: Sequence[int]) -> str:
+    """How long a check takes the owner, from the seconds each took, once there are ten to go by.
+
+    It's the one in the middle, because an average would count every coffee break.
+    """
+    if len(times) < FAIR_START:
+        return ""
+    typical = statistics.median(times)
+    return (
+        f"A typical check takes you {_duration(typical)}, "
+        f"so 50 more would take about {_duration(50 * typical)}."
     )
-    return next(waiting, None)
 
 
-def finding_list(findings: Sequence[Finding], left_out: Container[str], needed: int) -> Html:
+def _duration(seconds: float) -> str:
+    """Such as "1 minute 50 seconds" or "2 hours 10 minutes", with the smaller one in tens."""
+    names = ("minute", "second")
+    if seconds >= 3600:
+        names, seconds = ("hour", "minute"), seconds / 60
+    counts = divmod(max(10, round(seconds / 10) * 10), 60)
+    return " ".join(
+        f"{count} {name}{'' if count == 1 else 's'}"
+        for count, name in zip(counts, names, strict=True)
+        if count
+    )
+
+
+def finding_list(
+    findings: Sequence[Finding],
+    left_out: Container[str],
+    needed: int,
+    times: Sequence[int],
+    put_off: Container[str],
+) -> Html:
     checked = sum(finding.hand_check is not None for finding in findings)
     if not findings:
         return Html(
             "<h1>Research</h1><p>No results yet. docs/research.md explains how to run it.</p>"
         )
-    following = next_to_check(findings, left_out)
+    following = next_to_check(findings, left_out, put_off=put_off)
     rows = join(
         fill(
             """<tr><td><a href="/research/{ein}">{name}</a></td><td>{town}</td><td>{result}</td>
@@ -721,7 +778,7 @@ def finding_list(findings: Sequence[Finding], left_out: Container[str], needed: 
         """<h1>Research</h1>
 <p>{checked} of {total} checked by hand. {good} of those contacts hold up, and
 <a href="{plan}" target="_blank" rel="noopener noreferrer">the test</a> needs at least {needed}.
-The groups are in a random order, so the first 30 are a fair sample.</p>
+The list is in a random order, so its first 30 are a fair sample. {pace}</p>
 {button}
 <div class="scroll"><table><thead><tr><th>Group</th><th>Town</th><th>Contact</th><th>By hand</th>
 </tr></thead><tbody>{rows}</tbody></table></div>""",
@@ -730,8 +787,11 @@ The groups are in a random order, so the first 30 are a fair sample.</p>
         good=sum(f.holds_up and f.organization_key not in left_out for f in findings),
         plan=f"{messages.PROJECT_URL}/blob/main/docs/test-plan.md",
         needed=needed,
+        pace=pace(times),
         button=fill(
-            '<p><a class="button go" href="/research/{ein}">Check the next one</a></p>',
+            '<p><a class="button go" href="/research/{ein}">Check the next one</a></p>'
+            "<p>This takes the first ten from the list, and after that those with high confidence "
+            "first.</p>",
             ein=following.target.ein,
         )
         if following
@@ -761,8 +821,8 @@ def finding_detail(finding: Finding, left_out: str, shared: Sequence[str], token
     contact = answer["contact"]
     reached = (
         fill(
-            '<p><span class="address">{value}</span><br>{kind}, reaches {reaches}. '
-            "{confidence} confidence. {check}</p>{others}",
+            '<p><span class="address">{value}</span> {check}<br>{kind}, reaches {reaches}. '
+            "{confidence} confidence.</p>{others}",
             value=contact["value"],
             kind=contact["kind"].capitalize(),
             reaches=contact["reaches"],
@@ -779,14 +839,10 @@ def finding_detail(finding: Finding, left_out: str, shared: Sequence[str], token
         """<p><a href="/research">All results</a></p>
 <h1>{name}</h1>
 {warning}
-<div class="columns">
-<section aria-label="Result">
 <dl><dt>On file</dt><dd>{town}, {state}. EIN {ein}</dd>
 <dt>Same group?</dt><dd>{same}</dd><dt>Active?</dt><dd>{activity}</dd>
-<dt>Contact</dt><dd>{reached}</dd><dt>Summary</dt><dd>{summary}</dd></dl>
-{form}</section>
-<section aria-label="Evidence"><h2>Evidence</h2>{evidence}</section>
-</div>""",
+<dt>Summary</dt><dd>{summary}</dd></dl>
+{form}""",
         name=messages.tidy_name(target.name),
         warning=fill(
             '<p class="notice">This group is left out, because {why}. It won\'t hear from us, '
@@ -800,10 +856,8 @@ def finding_detail(finding: Finding, left_out: str, shared: Sequence[str], token
         ein=f"{target.ein[:2]}-{target.ein[2:]}",
         same=answer["same_group"].capitalize(),
         activity=answer["activity"].capitalize(),
-        reached=reached,
         summary=answer["summary"],
-        form=_check_form(finding, token),
-        evidence=_evidence(finding.evidence()),
+        form=_check_form(finding, reached, token),
     )
 
 
@@ -822,29 +876,36 @@ def _search(query: str) -> str:
     return f"https://duckduckgo.com/?{urllib.parse.urlencode({'q': query})}"
 
 
-def _check_form(finding: Finding, token: str) -> Html:
+def _check_form(finding: Finding, reached: Html, token: str) -> Html:
+    """Three questions, each with what it asks about right under it. `reached` is the contact."""
     check = finding.hand_check
+    evidence = finding.evidence()
+    about_the_group = len(finding.answer["same_group_evidence"])
 
     def choices(name: str, chosen: str) -> Html:
-        return join(
-            fill(
-                '<label class="choice"><input type="radio" name="{name}" value="{value}" '
-                "required{checked}> {label}</label>",
-                name=name,
-                value=value,
-                label=value.capitalize(),
-                checked=Html(" checked") if value == chosen else Html(""),
-            )
-            for value in ("yes", "no", "unsure")
+        return fill(
+            '<div class="choices">{choices}</div>',
+            choices=join(
+                fill(
+                    '<label class="choice"><input type="radio" name="{name}" value="{value}" '
+                    "required{checked}> {label}</label>",
+                    name=name,
+                    value=value,
+                    label=value.capitalize(),
+                    checked=Html(" checked") if value == chosen else Html(""),
+                )
+                for value in ("yes", "no", "unsure")
+            ),
         )
 
     return fill(
         """<form class="card" method="post" action="/research/{ein}">{token}
 <h2>Your check</h2><p>Open each source and read it yourself.</p>
-<fieldset><legend>Do the sources show this same group?</legend>{same}</fieldset>
-<fieldset><legend>Would this contact reach someone who runs it today?</legend>{usable}</fieldset>
-<fieldset><legend>Are they in trouble with the authorities?</legend>
-<p>Search {search} for charges, lawsuits, fraud or a government action.</p>
+<fieldset><legend>1. Do the sources show this same group?</legend>{group}{same}</fieldset>
+<fieldset><legend>2. Would this contact reach someone who runs it today?</legend>
+{reached}{contact}{usable}</fieldset>
+<fieldset><legend>3. Are they in trouble with the authorities?</legend>
+{said}<p>Search {search} for charges, lawsuits, fraud or a government action.</p>
 <label class="choice"><input type="radio" name="trouble" value="no" required{clear}> I looked, and
 found nothing</label>
 <label class="choice"><input type="radio" name="trouble" value="yes" required{trouble}> Yes, or I'm
@@ -853,6 +914,13 @@ not sure. Leave them out</label></fieldset>
 <button class="go">Save</button></form>""",
         ein=finding.target.ein,
         token=_token(token),
+        group=_evidence(evidence[:about_the_group]),
+        reached=reached,
+        contact=_evidence(evidence[about_the_group:]),
+        # Claude was told to say so there if it came across any trouble.
+        said=fill("<p>Claude's summary: {summary}</p>", summary=finding.answer["summary"])
+        if finding.source is Source.CLAUDE
+        else Html(""),
         same=choices("same_group", check.same_group if check else ""),
         usable=choices("usable", check.usable if check else ""),
         search=_search_for_trouble(

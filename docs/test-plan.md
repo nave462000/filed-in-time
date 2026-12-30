@@ -64,7 +64,10 @@ that the messages caused it.
 
 ## What the test can't show
 
-- **Groups we can't reach.** It only covers groups whose contact we found.
+- **Groups we can't reach.** It only covers groups whose contact we found. And after a first ten in
+  random order, the owner checks those with high confidence first. So nearly everyone in the test may
+  be a group with a good website, and the result says less about the others. It can't favor the
+  messages, though, because the split comes after the checks.
 - **The full effect.** Filings take weeks to appear in the IRS files, and some people will wait for
   the deadline whatever we say. A real effect will look smaller in April than it is.
 - **What works best.** Both halves get the same message, so it can't compare wordings.

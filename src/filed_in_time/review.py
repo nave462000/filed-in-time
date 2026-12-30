@@ -6,10 +6,12 @@ to this computer, only under its own name, and every change needs a token from i
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hmac
 import re
 import secrets
+import time
 import traceback
 import urllib.parse
 from collections.abc import Callable, Iterable
@@ -17,7 +19,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import ClassVar, NamedTuple, cast
 
 from filed_in_time import answers, messages, replies, review_pages, sending, trial
 from filed_in_time.messages import Message, Sender
@@ -60,6 +62,10 @@ def _local_today() -> dt.date:
     return dt.datetime.now(tz=dt.UTC).astimezone().date()
 
 
+_TIMES = "check-times.txt"
+"""One number for each check. It isn't in the database, because nothing depends on it."""
+
+
 def _no_files(store: Store) -> None:
     return None
 
@@ -82,6 +88,7 @@ def make_server(
         _token = token
         _newest = staticmethod(newest)
         _today = staticmethod(today)
+        _opened: ClassVar[dict[str, float]] = {}
 
     return ThreadingHTTPServer((_HOST, port), Handler)
 
@@ -100,6 +107,8 @@ class _Handler(BaseHTTPRequestHandler):
     _token: str
     _newest: Callable[[Store], dt.date | None]
     _today: Callable[[], dt.date]
+    _opened: ClassVar[dict[str, float]]
+    """When each contact's page was opened last. It times the checks, and says who was left."""
 
     def do_GET(self) -> None:
         self._answer(self._get)
@@ -172,7 +181,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._reply(store, reply, notice)
         if path == "/research":
             left_out = self._left_out(store)
-            body = review_pages.finding_list(store.findings(), left_out, trial.FEWEST)
+            findings = store.findings()
+            body = review_pages.finding_list(
+                findings, left_out, trial.FEWEST, self._times(), self._opened
+            )
             return review_pages.page("Research", body, "Research", notice)
         if match := re.fullmatch(r"/drafts/([\w:]+)(/edit)?", path):
             draft = store.draft(match[1])
@@ -182,12 +194,15 @@ class _Handler(BaseHTTPRequestHandler):
             if draft:
                 return self._draft(store, draft, notice)
         if match := re.fullmatch(r"/research/(\d{9})", path):
-            findings = {finding.target.ein: finding for finding in store.findings()}
-            if finding := findings.get(match[1]):
+            by_ein = {finding.target.ein: finding for finding in store.findings()}
+            if finding := by_ein.get(match[1]):
+                self._opened[match[1]] = time.monotonic()
+                if done == "next":
+                    notice = f"{notice} {review_pages.pace(self._times())}"
                 body = review_pages.finding_detail(
                     finding,
                     self._left_out(store).get(finding.organization_key, ""),
-                    [f.target.name.title() for f in _same_contact(finding, findings.values())],
+                    [f.target.name.title() for f in _same_contact(finding, by_ein.values())],
                     self._token,
                 )
                 return review_pages.page("Research", body, "Research", notice)
@@ -226,6 +241,17 @@ class _Handler(BaseHTTPRequestHandler):
         sender = messages.load_sender(self._data_dir)
         return sending.reasons_to_wait(draft, store, self._today(), self._newest(store), sender)
 
+    def _times(self) -> list[int]:
+        """How many seconds each contact took to check. A damaged file must not stop the page."""
+        with contextlib.suppress(OSError):
+            lines = (self._data_dir / _TIMES).read_text("ascii", errors="replace").splitlines()
+            return [int(line) for line in lines if re.fullmatch("[0-9]{1,6}", line)]
+        return []
+
+    def _keep_time(self, seconds: float) -> None:
+        with contextlib.suppress(OSError), (self._data_dir / _TIMES).open("a") as file:
+            file.write(f"{seconds:.0f}\n")
+
     # Changes
 
     def _post(self, store: Store) -> Html | _Redirect:
@@ -237,6 +263,7 @@ class _Handler(BaseHTTPRequestHandler):
             store.sign(sender)
             return _Redirect("/?done=saved")
         if match := re.fullmatch(r"/research/(\d{9})", path):
+            again = any(f.target.ein == match[1] and f.hand_check for f in store.findings())
             check = HandCheck(
                 form["same_group"],
                 form["usable"],
@@ -245,8 +272,15 @@ class _Handler(BaseHTTPRequestHandler):
                 left_out=form["trouble"] != "no",
             )
             store.save_hand_check(match[1], check)
+            put_off = sorted(self._opened.keys() - {match[1]}, key=self._opened.__getitem__)
+            if again:  # They came back to correct it, so the one they saw last is still next.
+                put_off = put_off[:-1]
+            elif opened := self._opened.get(match[1]):
+                self._keep_time(time.monotonic() - opened)
             left_out = self._left_out(store)
-            following = review_pages.next_to_check(store.findings(), left_out, after=match[1])
+            following = review_pages.next_to_check(
+                store.findings(), left_out, after=match[1], put_off=put_off
+            )
             if following:
                 return _Redirect(f"/research/{following.target.ein}?done=next")
             return _Redirect("/research?done=saved")

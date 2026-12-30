@@ -54,13 +54,20 @@ The Replies tab holds [what comes back](sending.md#reading-replies).
 The Research tab lists every contact the research found. A single group gets no draft, and no
 message, until you've confirmed its contact there. For each one:
 
-1. Open the sources. In most browsers, each opens at the quote and marks it.
+1. Open the sources under each question. In most browsers, each opens at the quote and marks it.
 2. Say whether they show the same group, and whether the contact would reach someone who runs it
    today. "Unsure" is a fine answer, and it leaves the group out.
 3. Follow the two links that search for charges, lawsuits, fraud or a government action, and say what
    you found. If you're not sure, the group is left out. [Official lists](screening.md) have been
    checked already, and the page says so if the group is on one.
-4. Save. The next one comes up by itself.
+4. Save. The next one comes up by itself. The first ten are a random mix, and after those the ones
+   with high confidence come first. If you leave one without saving, it comes back at the end. From
+   the tenth on, the page tells you how long a check takes you. That stays on your computer, like
+   everything else.
+
+"High confidence" means that the site shows the group's town or tax ID, and that the address is on
+its own domain or names an officer. It doesn't mean that the site is still theirs, so those need the
+same look.
 
 A few in a hundred are wrong, so do look. Most come from sites that aren't the group's any more, and
 these are the usual traps:
@@ -71,6 +78,16 @@ these are the usual traps:
   group's town.
 - **The recent date is an ad.** Some abandoned sites have been broken into, and look updated because
   they advertise casinos.
+
+## Updating
+
+Stop the page with Ctrl-C, and run this in the project's folder:
+
+```bash
+git pull --ff-only && pip install . && filed-in-time review
+```
+
+Your checks and decisions are in the `data` folder, and an update doesn't touch them.
 
 ## Keeping it private
 

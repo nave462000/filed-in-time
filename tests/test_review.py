@@ -8,13 +8,14 @@ import http.client
 import re
 import threading
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import NamedTuple
 
 import pytest
-from fake_claude import ANSWER
+from fake_claude import ANSWER, claim
 from test_messages import AS_OF
 from test_outreach import FOUND
 from test_research import TARGET
@@ -23,6 +24,7 @@ from test_store import DRAFT, bounce_back
 
 from filed_in_time import answers, messages, review, review_pages
 from filed_in_time.messages import UNKNOWN_SENDER
+from filed_in_time.pages import PageCheck
 from filed_in_time.store import Draft, Evidence, HandCheck, Kind, Sent, open_store
 
 
@@ -348,6 +350,267 @@ def test_goes_from_one_contact_to_the_next(data: Path, browser: Browser) -> None
     listed = browser.get("/research").text
     assert "3 of 4 checked by hand. 3 of those contacts hold up" in listed
     assert "Check the next one" not in listed
+
+
+def save_contacts(data: Path, levels: Sequence[str]) -> None:
+    """One group for each level of confidence, numbered from 1."""
+    with open_store(data) as store:
+        for number, level in enumerate(levels, 1):
+            answer = {**ANSWER, "contact": {**ANSWER["contact"], "confidence": level}}
+            group = TARGET._replace(ein=f"{number:09d}")
+            store.save_site(group, number, "a contact to check", answer, FOUND.page_checks)
+
+
+def test_after_a_mixed_first_ten_the_clearest_contacts_come_first(
+    data: Path, browser: Browser
+) -> None:
+    """Checking takes the owner's own time. The first ten show how much, so they can't be easier."""
+    save_contacts(data, ("medium", "high") * 7)
+    follow = re.search(r'href="(\S+)">Check the next one', browser.get("/research").text)
+    order: list[int] = []
+    while follow and len(order) < 20:
+        where = follow[1]
+        order.append(int(where[-9:]))
+        reply = browser.submit(where, where, same_group="yes", usable="yes", trouble="no")
+        follow = re.match(r"(/research/\d+)\?", str(reply.headers["Location"]))
+    assert order == [*range(1, 11), 12, 14, 11, 13], "nobody is skipped"
+
+
+def test_says_how_long_a_check_takes_after_ten_of_them(
+    data: Path, browser: Browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_contacts(data, ["high"] * 12)
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(review, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def check(number: int, seconds: float) -> str:
+        where = f"/research/{number:09d}"
+        token = re.search(r'name="token" value="(\S+)"', browser.get(where).text)
+        assert token
+        clock.now += seconds
+        fields = {"token": token[1], "same_group": "yes", "usable": "yes", "trouble": "no"}
+        return browser.get(str(browser.post(where, fields).headers["Location"])).text
+
+    said = "A typical check takes you"
+    assert said not in check(1, 5000), "a coffee break"
+    for number in range(2, 10):
+        clock.now += 40000  # The page was still open from the day before. Now it's opened again.
+        assert said not in check(number, 110)
+    tenth = check(10, 20)
+    assert f"{said} 1 minute 50 seconds, so 50 more would take about 1 hour 30 minutes." in tenth
+    check(1, 3)
+    times = data / "check-times.txt"
+    assert times.read_text().split() == ["5000", *["110"] * 8, "20"], "a second look isn't counted"
+    assert f"{said} 1 minute 50 seconds" in browser.get("/research").text
+    times.write_text("somebody's note\n")
+    page = browser.get("/research")
+    assert page.status == 200
+    assert said not in page.text
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda path: path.write_text("110\n95\n", "utf-16"),
+        lambda path: path.write_text(f"\u00b2\n{'9' * 5000}\n", "utf-8"),
+        lambda path: path.mkdir(),
+    ],
+    ids=["in another encoding", "not numbers", "can't be opened"],
+)
+def test_a_damaged_file_of_times_never_stops_the_checks(
+    data: Path, browser: Browser, damage: Callable[[Path], object]
+) -> None:
+    save_contacts(data, ["high", "high"])
+    damage(data / "check-times.txt")
+    assert browser.get("/research").status == 200
+    first = "/research/000000001"
+    reply = browser.submit(first, first, same_group="yes", usable="yes", trouble="no")
+    assert browser.get(str(reply.headers["Location"])).status == 200
+    with open_store(data) as store:
+        assert store.holds_up("000000001")
+
+
+def test_answers_are_saved_even_if_nobody_knows_how_long_they_took(
+    data: Path, browser: Browser
+) -> None:
+    """And a double click, which sends the same form again, does no harm."""
+    save_contacts(data, ["high", "high"])
+    another = "/research/000000002"
+    token = re.search(r'name="token" value="(\S+)"', browser.get(another).text)
+    assert token
+    fields = {"token": token[1], "same_group": "yes", "usable": "yes", "trouble": "no"}
+    for _ in range(2):
+        reply = browser.post("/research/000000001", fields)
+        assert reply.headers["Location"] == f"{another}?done=next"
+    with open_store(data) as store:
+        assert store.holds_up("000000001")
+    assert not (data / "check-times.txt").exists()
+
+
+@pytest.mark.parametrize(
+    ("seconds", "words"),
+    [
+        (3, "10 seconds"),
+        (59, "1 minute"),
+        (75, "1 minute 20 seconds"),
+        (126, "2 minutes 10 seconds"),
+        (3599, "60 minutes"),
+        (3600, "1 hour"),
+        (5500, "1 hour 30 minutes"),
+        (7300, "2 hours"),
+    ],
+)
+def test_rounds_times_to_what_matters(seconds: float, words: str) -> None:
+    assert review_pages._duration(seconds) == words
+
+
+def test_each_question_has_what_it_asks_about_right_under_it(data: Path, browser: Browser) -> None:
+    answer = {**ANSWER, "same_group_evidence": [claim("Same name"), claim("Same town")]}
+    checks = {"claims": [PageCheck.FOUND] * 4, "contact": PageCheck.FOUND}
+    with open_store(data) as store:
+        store.save_site(TARGET, 1, "a contact to check", answer, checks)
+    page = browser.get(f"/research/{TARGET.ein}").text
+    group, contact, authorities = re.findall(r"<fieldset>(.*?)</fieldset>", page, re.DOTALL)
+
+    def asks(question: str) -> tuple[list[str], set[str]]:
+        """The evidence under a question, and which answer it takes."""
+        shown = re.findall(r"<h3>(.*?)</h3>", question)
+        return shown, set(re.findall(r'type="radio" name="(\w+)"', question))
+
+    assert "same group?" in group
+    assert asks(group) == (["Same name", "Same town"], {"same_group"})
+    assert "reach someone who runs it today?" in contact
+    assert asks(contact) == (["Met", "Contact"], {"usable"})
+    assert "hello@garden.example</span>" in contact
+    assert "<br>Email, reaches the club. High confidence." in contact
+    assert "Claude" not in page
+    assert "in trouble" in authorities
+    assert asks(authorities) == ([], {"trouble"})
+    assert page.count("<h3>") == 4, "nothing is shown twice, and nothing is left out"
+
+
+@pytest.mark.parametrize(
+    ("address", "quote"),
+    [(PageCheck.FOUND, PageCheck.MISSING), (PageCheck.MISSING, PageCheck.FOUND)],
+)
+def test_a_contact_and_its_quote_each_keep_their_own_mark(
+    data: Path, browser: Browser, address: PageCheck, quote: PageCheck
+) -> None:
+    """A page can have an address without the words that say whose it is."""
+    checks = {"claims": [PageCheck.FOUND, PageCheck.FOUND, quote], "contact": address}
+    with open_store(data) as store:
+        store.save_site(TARGET, 1, "a contact to check", ANSWER, checks)
+    page = browser.get(f"/research/{TARGET.ein}").text
+    question = re.findall(r"<fieldset>(.*?)</fieldset>", page, re.DOTALL)[1]
+    about_the_address, about_the_quote = question.split("<h3>Contact</h3>")
+    marks = re.compile("(?:found|not found) on the page</span>", re.IGNORECASE)
+    assert marks.findall(about_the_address)[0].lower() == f"{address}</span>"
+    assert [mark.lower() for mark in marks.findall(about_the_quote)] == [f"{quote}</span>"]
+
+
+def test_shows_what_was_found_even_without_a_contact(data: Path, browser: Browser) -> None:
+    answer = {**ANSWER, "contact": None}
+    checks = {"claims": [PageCheck.FOUND, PageCheck.MISSING], "contact": None}
+    with open_store(data) as store:
+        store.save_site(TARGET, 1, "no contact", answer, checks)
+    page = browser.get(f"/research/{TARGET.ein}").text
+    assert "No contact found." in page
+    assert re.findall(r"<h3>(.*?)</h3>", page) == ["Same town", "Met"]
+    assert (page.count("Found on the page"), page.count("Not found on the page")) == (1, 1)
+
+
+def test_what_claude_says_about_trouble_is_where_the_question_is(
+    data: Path, browser: Browser
+) -> None:
+    """Its instructions tell it to put that in the summary."""
+    answer = {**ANSWER, "summary": "Its treasurer was <charged> in 2025."}
+    with open_store(data) as store:
+        store.save_sample([TARGET])
+        store.save_finding(TARGET, answer, FOUND.page_checks)
+    page = browser.get(f"/research/{TARGET.ein}").text
+    authorities = re.findall(r"<fieldset>(.*?)</fieldset>", page, re.DOTALL)[2]
+    assert "Claude's summary: Its treasurer was &lt;charged&gt; in 2025." in authorities
+
+
+def test_an_address_that_makes_no_sense_does_not_break_the_page(
+    data: Path, browser: Browser
+) -> None:
+    answer = {**ANSWER, "activity_evidence": [claim("Met", "https://[garden")]}
+    with open_store(data) as store:
+        store.save_site(TARGET, 1, "a contact to check", answer, FOUND.page_checks)
+    page = browser.get(f"/research/{TARGET.ein}")
+    assert page.status == 200
+    assert "<span>https://[garden</span>" in page.text
+
+
+def test_one_that_was_opened_and_left_waits_until_the_end(data: Path, browser: Browser) -> None:
+    """Otherwise it would come back after every other one, and be in the way."""
+    save_contacts(data, [*["high"] * 11, "medium", "medium"])
+    with open_store(data) as store:
+        for number in range(1, 11):
+            store.save_hand_check(f"{number:09d}", HandCheck("yes", "yes", "", TODAY))
+
+    def offered() -> str:
+        found = re.search(r'href="(\S+)">Check the next one', browser.get("/research").text)
+        return found[1] if found else ""
+
+    first, second, third = (f"/research/0000000{number}" for number in (11, 12, 13))
+    assert offered() == first
+    browser.get(first)
+    assert offered() == second, "they went back to the list"
+    reply = browser.submit(second, second, same_group="yes", usable="yes", trouble="no")
+    assert reply.headers["Location"] == f"{third}?done=next"
+    reply = browser.submit(third, third, same_group="yes", usable="yes", trouble="no")
+    assert reply.headers["Location"] == f"{first}?done=next"
+
+
+def test_after_a_correction_the_one_they_saw_last_is_still_next(
+    data: Path, browser: Browser
+) -> None:
+    """A double click on Save looks the same from here: it sends the answers twice."""
+    save_contacts(data, ["high"] * 4)
+    first, left, second = (f"/research/00000000{number}" for number in (1, 2, 3))
+
+    def save() -> str | None:
+        reply = browser.submit(first, first, same_group="yes", usable="yes", trouble="no")
+        return reply.headers["Location"]
+
+    browser.get(left)
+    assert save() == f"{second}?done=next"
+    browser.get(second)
+    assert save() == f"{second}?done=next"
+    browser.get(left)
+    assert save() == f"{left}?done=next"
+
+
+def test_offers_nobody_who_could_not_be_written_to_before_someone_who_could(
+    data: Path, browser: Browser
+) -> None:
+    contact = ANSWER["contact"]
+    phone = {**ANSWER, "contact": {**contact, "kind": "phone", "value": "501-555-0100"}}
+    doubtful = {**ANSWER, "same_group": "unsure"}
+    medium = {**ANSWER, "contact": {**contact, "confidence": "medium"}}
+    with open_store(data) as store:
+        for number in range(1, 14):
+            group = TARGET._replace(ein=f"{number:09d}")
+            answer = {11: phone, 12: doubtful, 13: medium}.get(number, ANSWER)
+            store.save_site(group, number, "a contact to check", answer, FOUND.page_checks)
+            if number <= 10:
+                store.save_hand_check(group.ein, HandCheck("yes", "yes", "", TODAY))
+
+    def offered() -> str:
+        found = re.search(
+            r'href="/research/0*(\d+)">Check the next one', browser.get("/research").text
+        )
+        return found[1] if found else ""
+
+    assert offered() == "13"
+    with open_store(data) as store:
+        store.save_hand_check("000000013", HandCheck("yes", "yes", "", TODAY))
+    assert offered() == "11"
+    with open_store(data) as store:
+        store.save_hand_check("000000011", HandCheck("yes", "yes", "", TODAY))
+    assert offered() == "", "it isn't clear that number 12 is the same group"
 
 
 @pytest.mark.parametrize(

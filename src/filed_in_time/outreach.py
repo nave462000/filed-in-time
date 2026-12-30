@@ -153,7 +153,7 @@ def draft_groups(
             continue
         first = first_sent[key] if first_sent is not None else None
         name = " ".join((finding.answer["name"] or messages.tidy_name(target.name)).split())
-        host = urllib.parse.urlsplit(contact["evidence"]["url"]).hostname or "its website"
+        host = _host(contact["evidence"]["url"]) or "its website"
         # The contact comes last among the claims. What matters is whether it's on the page itself.
         *others, last = finding.evidence()
         evidence = (*others, last._replace(page_check=finding.page_checks["contact"] or ""))
@@ -167,7 +167,7 @@ def draft_groups(
                 message=messages.to_group(
                     target,
                     name,
-                    host.removeprefix("www."),
+                    host,
                     sender,
                     first.day if first else None,
                 ),
@@ -178,6 +178,13 @@ def draft_groups(
             )
         )
     return drafts
+
+
+def _host(url: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").removeprefix("www.")
+    except ValueError:  # Such as "http://[garden". One bad address must not stop the others.
+        return ""
 
 
 def _channel(address: str) -> str:

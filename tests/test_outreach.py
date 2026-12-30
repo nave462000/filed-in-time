@@ -4,7 +4,7 @@ import datetime as dt
 from pathlib import Path
 
 import pytest
-from fake_claude import ANSWER, NOT_FOUND
+from fake_claude import ANSWER, NOT_FOUND, claim
 from made_up import TODAY, chapter, write_irs_files, write_lists
 from test_research import TARGET
 
@@ -333,6 +333,19 @@ def test_uses_the_irs_name_when_the_groups_own_spelling_is_unknown() -> None:
     target = TARGET._replace(name="FRIENDS OF THE OAKLAND PTA")
     draft = draft_group(FOUND._replace(target=target, answer={**ANSWER, "name": None}))
     assert draft.organization == "Friends of the Oakland PTA"
+
+
+@pytest.mark.parametrize(
+    ("source", "named"),
+    [
+        ("https://www.garden.example/about", "on garden.example"),
+        ("https://[garden", "on its website"),  # It makes no sense, and must not stop the others.
+    ],
+)
+def test_says_where_we_found_the_address(source: str, named: str) -> None:
+    contact = {**ANSWER["contact"], "evidence": claim("Contact", source)}
+    draft = draft_group(FOUND._replace(answer={**ANSWER, "contact": contact}))
+    assert named in draft.message.body
 
 
 def test_a_name_from_a_web_page_cannot_smuggle_in_a_link() -> None:
