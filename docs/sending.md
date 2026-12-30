@@ -22,7 +22,7 @@ can't. Then every one of these is checked again in the moment before each messag
 | They haven't asked us to stop | That covers the organization, whoever asked and every address we've used for it. So does being unhappy with us, once the owner has marked a reply that way |
 | Every email is accounted for | One that can't be matched to an organization holds everything back until the owner has looked at it |
 | The address works | One that bounces, or that the mail server says doesn't exist, isn't tried again unless the owner says it works after all |
-| It's still true | Every group in the message has to stand the same way in the newest IRS files, with the same deadline. Neither those files nor the message can be more than 45 days old |
+| It's still true | Every group in the message has to stand the same way in the newest IRS files, with the same deadline. An email about chapters also waits if their head office may lose its own status before they do. Neither those files nor the message can be more than 45 days old |
 | It isn't too late | The first deadline it mentions is still ahead |
 | The test allows it | Single groups hear from us only when [the test plan](test-plan.md) says so |
 | Not too many have failed | If 3 or more messages don't arrive, and that's over 1 in 20, everything stops until the owner has looked |

@@ -16,7 +16,7 @@ from typing import NamedTuple
 
 import pytest
 from fake_claude import ANSWER, claim
-from test_messages import AS_OF
+from test_messages import AS_OF, write_to_office
 from test_outreach import FOUND
 from test_research import TARGET
 from test_sending import NEWEST, ONE, STILL, TODAY
@@ -121,6 +121,21 @@ def test_nobody_approves_a_message_to_a_parent_without_looking_for_trouble(
     assert "Search for charges and lawsuits first" in reply.text
 
 
+def test_nobody_approves_a_message_about_a_head_office_without_looking_for_a_newer_return(
+    browser: Browser, data: Path
+) -> None:
+    """One of the first six had just filed. Only its own website showed that."""
+    with open_store(data) as store:
+        store.edit(DRAFT.key, DRAFT.address, write_to_office())
+    assert 'href="https://apps.irs.gov/app/eos/"' in browser.get(PAGE).text
+    reply = browser.submit(PAGE, f"{PAGE}/approve", looked="yes")
+    assert (reply.status, approved(data)) == (400, [])
+    assert "Look for a newer return first" in reply.text
+    assert browser.submit(PAGE, f"{PAGE}/approve", unfiled="yes").status == 400
+    assert browser.submit(PAGE, f"{PAGE}/approve", looked="yes", unfiled="yes").status == 303
+    assert len(approved(data)) == 1
+
+
 def test_for_a_single_group_that_was_part_of_checking_its_contact(
     browser: Browser, data: Path
 ) -> None:
@@ -128,6 +143,7 @@ def test_for_a_single_group_that_was_part_of_checking_its_contact(
     with open_store(data) as store:
         store.save([DRAFT._replace(key=f"group:{TARGET.ein}")])
     assert 'name="looked"' in browser.get(PAGE).text
+    assert 'name="unfiled"' not in browser.get(PAGE).text
     assert 'name="looked"' not in browser.get(where).text
     assert browser.submit(where, f"{where}/approve").status == 303
 

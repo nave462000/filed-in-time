@@ -32,6 +32,20 @@ REVIEWED = "eac95b681457e3afad1e00308bd0785da99eeeac1aebeb321cf2f1d195d48385"
 """The SHA-256 of the instructions as last checked against irs.gov. A test compares them, so the
 wording can't change without someone reading it again and updating this."""
 
+OFFICE_INSTRUCTIONS = (
+    resources.files("filed_in_time").joinpath("office_instructions.txt").read_text("utf-8").strip()
+)
+"""For a head office that's about to lose its own status. Most of those need a longer form."""
+OFFICE_REVIEWED = "84c790c682b86c25f22fd6ea0fcecd75e8b909f65a13ca8b3000a4278fc6cde2"
+
+OFFICE_REVIEW_DUE = dt.date(2027, 12, 1)
+"""Each December, the IRS's system stops taking one more year. That text names the last one."""
+
+CHAPTERS_LOSE_IT_TOO = (
+    "https://www.irs.gov/charities-non-profits/automatic-exemption-revocation-for-nonfiling-"
+    "treatment-of-subordinates-in-group-rulings"
+)
+
 PROJECT_URL = "https://github.com/nave462000/filed-in-time"
 NOT_THE_IRS = "We aren't the IRS, and we aren't connected to it."
 NEVER_ASKS = "We'll never ask you for money, logins or documents."
@@ -151,6 +165,53 @@ def to_parent(
     return Message(_titled(subject, first_sent), "\n\n".join(parts) + "\n")
 
 
+def is_about_the_office(message: Message) -> bool:
+    """Whether it tells a head office about its own status, even if someone has edited it."""
+    heading, body = OFFICE_INSTRUCTIONS.partition("\n")[0], message.body
+    return heading in body or (CHAPTERS_LOSE_IT_TOO in body and "is on course to lose its" in body)
+
+
+def to_head_office(
+    office: AtRisk,
+    count: int,
+    name: str,
+    chapters: str,
+    sender: Sender,
+    as_of: dt.date,
+    note: str = "",
+    first_sent: dt.date | None = None,
+    was_told: bool = True,
+) -> Message:
+    """One email to a head office that's about to lose its own status, and its chapters' with it.
+
+    It names no chapter, even if some are behind themselves. This matters more. `count` says how
+    many chapters there are. `chapters`, `note` and `first_sent` are the same as for `to_parent`.
+    `was_told` says whether the first message was about this too, or only about chapters.
+    """
+    due, ein = long_date(office.due), f"{office.group.ein[:2]}-{office.group.ein[2:]}"
+    chapter = chapters.removesuffix("s")
+    which = "both" if count == 2 else f"all {count}"
+    whose, lose, have, share = (
+        (f"your {chapter}", "its status", "it has", "it shares")
+        if count == 1
+        else (f"{which} of your {chapters}", "theirs", "they have", "they share")
+    )
+    parts = [
+        *_opening(first_sent, about="this" if was_told else f"some of your {chapters}"),
+        f"{name} (EIN {ein}) is on course to lose its federal tax-exempt status on {due}. That's "
+        f"what public IRS files show as of {long_date(as_of)}. The last yearly return they have "
+        f"from it is for {_year(office.last_filed)}. After three missed returns in a row, the "
+        "status ends automatically.",
+        f"With it, {whose} would lose {lose} too, even if {have} filed every year. That's because "
+        f"{share} your group exemption. The IRS explains it here: {CHAPTERS_LOSE_IT_TOO}",
+        *filter(None, [note]),
+        OFFICE_INSTRUCTIONS,
+        about_us(_found("your organization", as_of), sender),
+    ]
+    subject = f"You and {whose} could lose your tax-exempt status on {due}"
+    return Message(_titled(subject, first_sent), "\n\n".join(parts) + "\n")
+
+
 def to_group(
     target: Target, name: str, found_on: str, sender: Sender, first_sent: dt.date | None = None
 ) -> Message:
@@ -179,13 +240,14 @@ def to_group(
     return Message(_titled(subject, first_sent), "\n\n".join(parts) + "\n")
 
 
-def _opening(first_sent: dt.date | None) -> list[str]:
+def _opening(first_sent: dt.date | None, about: str = "this") -> list[str]:
     if first_sent is None:
         return ["Hello,"]
+    news = "" if about == "this" else "This is about your own organization. "
     return [
         "Hello,",
-        f"We wrote to you about this on {long_date(first_sent)}. This is the only reminder we'll "
-        "send.",
+        f"We wrote to you about {about} on {long_date(first_sent)}. {news}This is the only "
+        "reminder we'll send.",
     ]
 
 
@@ -321,8 +383,15 @@ def problems(message: Message, as_of: dt.date) -> list[str]:
         )
         if required not in message.body
     ]
-    if "HOW TO FILE" in text and INSTRUCTIONS not in message.body:
-        found.append("The filing instructions aren't the reviewed text, word for word.")
+    to_office = is_about_the_office(message)
+    for reviewed, is_in_it in (
+        (INSTRUCTIONS, INSTRUCTIONS.partition("\n")[0] in text),
+        (OFFICE_INSTRUCTIONS, to_office),
+    ):
+        if is_in_it and reviewed not in message.body:
+            found.append("The filing instructions aren't the reviewed text, word for word.")
+    if to_office and as_of >= OFFICE_REVIEW_DUE:
+        found.append("Its advice names form years, and the IRS's system takes other ones by now.")
     found += [
         f"It links to {url}, which isn't irs.gov or this project."
         for url in _URL.findall(text)

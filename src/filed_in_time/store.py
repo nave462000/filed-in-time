@@ -259,7 +259,7 @@ ALTER TABLE hand_checks ADD COLUMN left_out INTEGER NOT NULL DEFAULT 0;
 
 _ADDED = """
 CREATE TABLE IF NOT EXISTS deadlines (  -- the ones that messages have to give, by the newest files
-    organization TEXT PRIMARY KEY,      -- "group:<EIN>", as in drafts
+    organization TEXT PRIMARY KEY,      -- as in drafts. For a parent, it's the head office's own
     due          TEXT NOT NULL
 ) STRICT;
 CREATE TABLE IF NOT EXISTS draft_deadlines (  -- the ones that each draft was written with
@@ -1176,24 +1176,31 @@ class Store:
                 )
 
     def deadline(self, organization: str) -> dt.date | None:
-        """The one that a message has to give for this group, by the newest files."""
+        """The one that a message has to give, by the newest files.
+
+        A parent organization has one only if its head office may lose its own status.
+        """
         query = "SELECT due FROM deadlines WHERE organization = ?"
         row = self._connection.execute(query, (organization,)).fetchone()
         return dt.date.fromisoformat(row["due"]) if row else None
 
-    def save_deadlines(self, deadlines: Mapping[str, dt.date]) -> None:
+    def save_deadlines(self, deadlines: Mapping[str, dt.date | None]) -> None:
         """Keep them up to date for everyone we've drafted for or researched.
 
-        One moves if a group changes its tax year, or if the rule in this program is corrected.
+        One moves if a group changes its tax year, or if the rule in this program is corrected. A
+        parent organization has none (None) unless its head office may lose its own status.
         """
         with self._together():
             self._connection.executemany(
-                "INSERT OR REPLACE INTO deadlines VALUES (?, ?)",
-                [(organization, due.isoformat()) for organization, due in deadlines.items()],
+                "DELETE FROM deadlines WHERE organization = ?", [(who,) for who in deadlines]
+            )
+            self._connection.executemany(
+                "INSERT INTO deadlines VALUES (?, ?)",
+                [(who, due.isoformat()) for who, due in deadlines.items() if due],
             )
             for row in self._connection.execute("SELECT ein, target FROM findings").fetchall():
                 target = Target.from_json(row["target"])
-                due = deadlines.get(f"group:{target.ein}", target.due)
+                due = deadlines.get(f"group:{target.ein}") or target.due
                 if due != target.due:
                     self._connection.execute(
                         "UPDATE findings SET target = ? WHERE ein = ?",

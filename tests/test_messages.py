@@ -2,7 +2,7 @@ import datetime as dt
 import hashlib
 
 import pytest
-from made_up import LOST, MAY, chapter
+from made_up import LOST, MAY, chapter, head_office
 
 from filed_in_time import messages
 from filed_in_time.deadlines import Month
@@ -31,6 +31,8 @@ def write(who_files: str = "chapters", *chapters: AtRisk, **counts: int) -> Mess
 def test_the_filing_instructions_are_the_ones_a_person_reviewed() -> None:
     """If this fails, read the new wording against irs.gov before updating REVIEWED."""
     assert hashlib.sha256(messages.INSTRUCTIONS.encode()).hexdigest() == messages.REVIEWED
+    for_offices = hashlib.sha256(messages.OFFICE_INSTRUCTIONS.encode()).hexdigest()
+    assert for_offices == messages.OFFICE_REVIEWED
 
 
 @pytest.mark.parametrize("who_files", messages.HOW_CHAPTERS_FILE)
@@ -55,6 +57,97 @@ def test_reads_right_for_a_single_chapter() -> None:
     assert "1 Chess League club is on course to lose its federal tax-exempt status" in message.body
     assert "The club is listed at the end" in message.body
     assert "We found this club in public IRS files" in message.body
+
+
+def write_to_office(count: int = 84, **more: object) -> Message:
+    office = AtRisk(head_office(9), Month(2023, 8), dt.date(2027, 1, 15))
+    about = (office, count, "Chess League", "clubs", SENDER, AS_OF)
+    return messages.to_head_office(*about, **more)  # type: ignore[arg-type]
+
+
+def test_a_head_office_in_danger_hears_about_itself_and_all_its_chapters() -> None:
+    message = write_to_office(note="Your last return was filed in July 2024.")
+    assert message.subject == (
+        "You and all 84 of your clubs could lose your tax-exempt status on January 15, 2027"
+    )
+    said = [
+        "Chess League (EIN 00-0000009) is on course to lose its federal tax-exempt status on "
+        "January 15, 2027. That's what public IRS files show as of December 7, 2026.",
+        "The last yearly return they have from it is for the year ending August 2023. After three "
+        "missed returns in a row, the status ends automatically.",
+        "With it, all 84 of your clubs would lose theirs too, even if they have filed every year. "
+        "That's because they share your group exemption. The IRS explains it here: "
+        "https://www.irs.gov/charities-non-profits/automatic-exemption-revocation-for-nonfiling-"
+        "treatment-of-subordinates-in-group-rulings\n",
+        "\n\nYour last return was filed in July 2024.\n\n",
+        messages.OFFICE_INSTRUCTIONS,
+    ]
+    places = [message.body.index(text) for text in said]
+    assert places == sorted(places)
+    assert messages.INSTRUCTIONS not in message.body, "most of them can't use the e-Postcard"
+    assert messages.problems(message, AS_OF) == []
+    assert messages.is_about_the_office(message)
+    assert not messages.is_about_the_office(SAFE)
+
+
+@pytest.mark.parametrize(
+    ("count", "whose"),
+    [
+        (1, "your club would lose its status too, even if it has filed every year"),
+        (2, "both of your clubs would lose theirs too, even if they have filed every year"),
+    ],
+)
+def test_an_email_to_a_head_office_reads_right_for_one_or_two_chapters(
+    count: int, whose: str
+) -> None:
+    message = write_to_office(count)
+    assert f"With it, {whose}." in message.body
+    assert message.subject.startswith(f"You and {whose.partition(' would')[0]} could lose your")
+
+
+@pytest.mark.parametrize(
+    ("was_told", "opening"),
+    [
+        (True, "We wrote to you about this on January 4, 2027. This is the only reminder"),
+        (
+            False,
+            "We wrote to you about some of your clubs on January 4, 2027. This is about your own "
+            "organization. This is the only reminder",
+        ),
+    ],
+)
+def test_a_reminder_to_a_head_office_says_what_the_first_message_was_about(
+    was_told: bool, opening: str
+) -> None:
+    message = write_to_office(first_sent=dt.date(2027, 1, 4), was_told=was_told)
+    assert message.subject.startswith("Reminder: You and all 84")
+    assert opening in message.body
+
+
+def test_an_answer_may_link_the_page_about_chapters_too() -> None:
+    answer = SAFE._replace(body=f"{SAFE.body}\n{messages.CHAPTERS_LOSE_IT_TOO}\n")
+    assert not messages.is_about_the_office(answer)
+
+
+@pytest.mark.parametrize("heading", ["WHAT STOPS IT", ""])
+def test_refuses_an_email_to_a_head_office_with_other_instructions(heading: str) -> None:
+    safe = write_to_office()
+    assert "six more months" in safe.body
+    body = safe.body.replace("six more months", "a year").replace("WHAT STOPS IT", heading)
+    unsafe = safe._replace(body=body)
+    assert messages.is_about_the_office(unsafe)
+    assert any("word for word" in problem for problem in messages.problems(unsafe, AS_OF))
+
+
+def test_the_advice_to_head_offices_is_only_good_for_one_year() -> None:
+    """It names the form years that the IRS's system takes, and those change each December."""
+    for day, is_too_old in ((dt.date(2027, 11, 30), False), (dt.date(2027, 12, 1), True)):
+        office = AtRisk(head_office(9), Month(2024, 8), dt.date(2028, 1, 18))
+        message = messages.to_head_office(office, 84, "Chess League", "clubs", SENDER, day)
+        assert any("form years" in one for one in messages.problems(message, day)) is is_too_old
+        family = parent(at_risk(1, dt.date(2028, 1, 18)))
+        other = messages.to_parent(family, "Chess League", "clubs", "chapters", SENDER, day)
+        assert messages.problems(other, day) == [], "it's only about the text for head offices"
 
 
 def test_counts_each_deadline_when_there_are_several() -> None:

@@ -155,6 +155,29 @@ def test_a_group_that_is_gone_from_the_newest_file_does_not_hear(
     assert servers.smtp.delivered == []
 
 
+def test_a_head_office_hears_nothing_more_once_it_has_filed(
+    data: Path, servers: MailServers, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Most of them have never sent an e-Postcard, so the active list has to show it."""
+    late, fine = Month(2023, 8), Month(2025, 12)
+    office, club = head_office(9, last_return=late, filing_code="01"), chapter(1, last_return=fine)
+    write_irs_files(data, now=[office, club])
+    run(data, "parents", "--draft", "--replace", "--today", "2027-01-05")
+    with open_store(data) as store:
+        (draft,) = store.drafts()
+        store.approve(draft.key, draft.fingerprint)
+    run(data, "send")
+    assert "1 can go out by email now" in capsys.readouterr().out
+    write_irs_files(
+        data,
+        now=[office._replace(last_return=Month(2024, 8)), club],
+        published=("2027-01-04", "2027-01-04"),
+    )
+    run(data, "send", "--now")
+    assert "The head office has filed or left the IRS list since" in capsys.readouterr().out
+    assert servers.smtp.delivered == []
+
+
 def test_a_broken_connection_is_explained(data: Path, servers: MailServers) -> None:
     servers.smtp.after_message = lambda address: b""
     with pytest.raises(SystemExit, match="the review page asks you whether it went out"):

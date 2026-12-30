@@ -63,6 +63,10 @@ many of them. Ten of the 515 parents with a chapter at risk account for 42% of t
 by May 17. At four of those ten, most of the chapters at risk stopped filing together, which points
 to a cause the head office can fix ([what we found](docs/parents.md)).
 
+**A head office can take its chapters down with it.** If it loses its status, so do all its chapters,
+even those that have filed every year. Twelve head offices with 464 chapters are due by May 17
+([more about that](docs/parents.md#when-the-head-office-itself-is-at-risk)).
+
 **It has a blind spot.** The rule caught 55% of the small groups that lost their status that day.
 Nearly all the rest had never filed anything, so they don't appear in the file it reads. Another
 15,698 groups are in that position now, and this project doesn't cover them yet.

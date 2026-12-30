@@ -14,13 +14,13 @@ import httpx2
 import pytest
 from fake_claude import FakeClaude, final, message
 from test_mail import SENDER, SETTINGS
-from test_messages import write
+from test_messages import write, write_to_office
 from test_store import DRAFT
 
-from filed_in_time import answers, mail, replies
+from filed_in_time import answers, mail, messages, replies
 from filed_in_time.answers import GAP
 from filed_in_time.mail import Arrived
-from filed_in_time.store import Kind, SavedReply, Store, open_store
+from filed_in_time.store import REMINDER, Kind, SavedReply, Store, open_store
 from filed_in_time.survey import BudgetError
 
 SENT = "<1.2.filed-in-time@project.example>"
@@ -775,6 +775,25 @@ def test_drafts_an_answer_from_reviewed_texts_for_the_owner_to_approve(store: St
     assert "Asks about the cost." not in answer.message.body, "Claude's own words stay out"
     assert answer.problems() == []
     assert store.decision(answer) is None
+
+
+@pytest.mark.parametrize(("is_sent", "is_about_it"), [(True, True), (False, True), (True, False)])
+def test_an_answer_fits_what_a_head_office_has_heard_from_us(
+    store: Store, is_sent: bool, is_about_it: bool
+) -> None:
+    """The first message was about its chapters. The reminder can be about the office itself."""
+    message = write_to_office() if is_about_it else DRAFT.message
+    reminder = DRAFT._replace(key=DRAFT.key + REMINDER, message=message)
+    store.save([reminder])
+    if is_sent:
+        store.start_send(reminder, "<9@x>")
+        store.finish_send("<9@x>", "sent")
+    collect(store, email("How do we do that?"))
+    answer = replies.settle(store, only(store), Kind.QUESTION, ["how"], False, SENDER)
+    assert answer
+    has_heard = is_sent and is_about_it
+    assert (messages.OFFICE_INSTRUCTIONS in answer.message.body) is has_heard
+    assert (messages.INSTRUCTIONS in answer.message.body) is not has_heard
 
 
 def test_what_no_text_covers_is_left_to_the_owner(store: Store) -> None:

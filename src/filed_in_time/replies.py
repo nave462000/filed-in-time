@@ -25,7 +25,12 @@ from typing import TYPE_CHECKING, NamedTuple
 from filed_in_time import answers, claude, mail
 from filed_in_time.claude import Reply
 from filed_in_time.mail import Arrived, Settings
-from filed_in_time.messages import Sender, is_email_address, same_address
+from filed_in_time.messages import (
+    Sender,
+    is_about_the_office,
+    is_email_address,
+    same_address,
+)
 from filed_in_time.store import (
     ANSWER,
     BY_HAND,
@@ -664,13 +669,21 @@ def settle(
     if not store.sort_reply(reply, kind, summary):
         return None
     if first and kind is not Kind.STOP and reply.from_address and (texts or needs_own_words):
+        reminder = store.draft(first.key + REMINDER)
+        to_office = (
+            reminder is not None
+            and store.sent(reminder.key) is not None
+            and is_about_the_office(reminder.message)
+        )
         draft = Draft(
             key=f"{ANSWER}{reply.organization}:{reply.id}",
             organization=first.organization,
             recipient="The person who wrote back",
             channel="email",
             address=reply.from_address,
-            message=answers.write(first.message, texts, needs_own_words, sender, first.as_of),
+            message=answers.write(
+                first.message, texts, needs_own_words, sender, first.as_of, to_office
+            ),
             as_of=first.as_of,
             due=first.due,
         )
