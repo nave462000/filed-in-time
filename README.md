@@ -84,6 +84,7 @@ status in 2023, 19% have had it restored.
 | 4. Review | Shows the owner each draft beside its evidence, to approve, edit or reject | Done |
 | 5. Send | Sends approved messages only, reads the replies and drafts answers | Built. How many went out, and what came back, will be in [the results](results) |
 | 6. Measure | Compares filing rates between groups told in February and groups told in April | Built, and [the plan](docs/test-plan.md) is fixed. Nothing measured yet |
+| 7. Help head offices | A web page where a head office sees which of its own chapters are close to losing their status | [Built](docs/page.md), not online yet |
 
 Planned after that: [money states are holding for nonprofits](docs/milestones/unclaimed-money.md).
 
@@ -140,7 +141,8 @@ uv sync && uv run ruff check . && uv run ruff format --check . && uv run mypy &&
 ```
 
 The tests run on [made-up files](tests/fixtures) in the IRS's exact layout, so they need no
-download. To see how it all fits together, read [a whole season in
+download. Those for [the page for head offices](docs/page.md) use Chrome, and are skipped if there is
+none. To see how it all fits together, read [a whole season in
 miniature](tests/test_season.py). [Another test](tests/test_public_repository.py) checks that no
 real EIN, contact detail, data file or secret has been committed. Run it before you push: this
 repository is public. [The guide for contributors](CONTRIBUTING.md) covers pull requests and reviews.
@@ -168,6 +170,7 @@ repository is public. [The guide for contributors](CONTRIBUTING.md) covers pull 
 | [`replies.py`](src/filed_in_time/replies.py), [`answers.py`](src/filed_in_time/answers.py) | Sorts what comes back, and puts answers together from reviewed texts |
 | [`trial.py`](src/filed_in_time/trial.py) | The test plan as code: who hears when, and the result |
 | [`pace.py`](src/filed_in_time/pace.py) | How soon earlier years' groups filed without help |
+| [`docs/check.js`](docs/check.js), [`docs/page.js`](docs/page.js) | The page for head offices, with due dates from `deadlines.py` |
 
 ## License
 

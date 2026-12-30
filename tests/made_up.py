@@ -211,6 +211,7 @@ def write_list(data_dir: Path, source: Source, published: str, groups: Sequence[
                 "GROUP",
                 "AFFILIATION",
                 "FILING_REQ_CD",
+                "PF_FILING_REQ_CD",
                 "TAX_PERIOD",
                 "RULING",
                 "NTEE_CD",
@@ -221,7 +222,7 @@ def write_list(data_dir: Path, source: Source, published: str, groups: Sequence[
             writer.writerow(
                 (
                     g.ein, g.name, g.chapter, g.city, g.state, g.group_number, g.affiliation,
-                    g.filing_code, month(g.last_return), f"{g.recognized or 0}01", g.category,
+                    g.filing_code, "0", month(g.last_return), f"{g.recognized or 0}01", g.category,
                     g.tax_year_ends_in or "",
                 )
             )  # fmt: skip

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Only this page's own files may run, and nothing may connect anywhere. So it can't send anything. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="See which of your chapters are close to losing their tax-exempt status, and get a message for each. Free, and nothing leaves your computer.">
+<title>Are your chapters about to lose their tax-exempt status? | Filed in Time</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="check.css">
+</head>
+<body>
+<header><strong>Filed in Time</strong> <span>Free and independent. This isn't the IRS.</span></header>
+<main>
+<h1>Are any of your chapters about to lose their tax-exempt status?</h1>
+<p class="lead">Groups that file nothing with the IRS for three years lose it automatically. See which of yours
+are close to that, and get a message for each.</p>
+<p>It's free, and nothing you open or type here leaves your computer.</p>
+<p><button type="button" class="plain" id="example">See an example first</button></p>
+
+<section class="step" id="one">
+<h2>1. Get your state's list from the IRS</h2>
+<p><label for="state">State</label> <select id="state"><option value="">Choose</option></select>
+<a class="button" id="download" hidden>Download from irs.gov</a></p>
+<div id="saved" hidden>
+<p>This is the IRS's public list of nonprofits in your state, straight from its own website. It's a table, not
+a program. You don't have to open it. Just choose <b id="filename"></b> in step 2.</p>
+<p id="save" hidden>Your browser would only show you the list. To save it, right-click the button, or hold it on
+a phone, and choose <b>Download Linked File</b>.</p>
+<p id="ask" hidden>Rather not download anything? <a>Ask us by email</a>, and we'll send you the list of your own
+chapters. We only send it to the address on your organization's website, so that no one else gets it.</p>
+</div>
+</section>
+
+<section class="step" id="two">
+<h2>2. Choose that file here</h2>
+<p><button type="button" id="choose">Choose the file</button> <input type="file" id="file" accept=".csv,text/csv" multiple hidden></p>
+<p id="opened" role="status"></p>
+</section>
+
+<section class="step" id="three">
+<h2><label for="search">3. Type your organization's name</label></h2>
+<textarea id="search" rows="1" autocomplete="off" spellcheck="false" placeholder="First choose the file in step 2" disabled></textarea>
+<div id="matches" role="status"></div>
+</section>
+
+<section id="result" tabindex="-1" hidden></section>
+</main>
+<footer>
+<p id="who" hidden>This page is run by <b></b>. Did it help, or do you have a question? <a>Write to us</a>.</p>
+<p>Does something look wrong? <a href="https://github.com/nave462000/filed-in-time/issues/new?template=page.yml">Tell us
+on GitHub</a>, where everyone can read it.</p>
+<p>The dates come from the IRS's list and its rule on
+<a href="https://www.irs.gov/charities-non-profits/automatic-revocation-of-exemption">automatic revocation</a>. This
+page isn't tax advice. <a href="https://github.com/nave462000/filed-in-time">Filed in Time</a> is open source
+and isn't connected to the IRS.</p>
+</footer>
+<script src="due-dates.js"></script>
+<script src="wording.js"></script>
+<script src="check.js"></script>
+<script src="page.js"></script>
+</body>
+</html>

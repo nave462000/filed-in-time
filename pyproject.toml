@@ -15,7 +15,13 @@ filed-in-time = "filed_in_time.cli:main"
 research = ["anthropic>=2.25,<3"]
 
 [dependency-groups]
-dev = ["anthropic>=2.25,<3", "mypy>=2.5", "pytest>=9.2", "ruff>=0.17"]
+dev = [
+    "anthropic>=2.25,<3",
+    "mypy>=2.5",
+    "playwright>=1.66.1",
+    "pytest>=9.2",
+    "ruff>=0.17",
+]
 
 [build-system]
 requires = ["hatchling"]

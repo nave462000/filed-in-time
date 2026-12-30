@@ -1,0 +1,19 @@
+name: The page for head offices
+description: Tell us whether it helped, or what looks wrong
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Thank you! Everyone can read this, so please don't write the name or tax ID of a chapter here.
+  - type: textarea
+    id: what
+    attributes:
+      label: Did it help, or does something look wrong?
+      description: What did you want to find out, and what happened?
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Which state's list did you use, and what kind of organization is it?
+      placeholder: Arkansas, a veterans' organization
