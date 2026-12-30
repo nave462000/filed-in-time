@@ -139,7 +139,7 @@ The tests run on [made-up files](tests/fixtures) in the IRS's exact layout, so t
 download. To see how it all fits together, read [a whole season in
 miniature](tests/test_season.py). [Another test](tests/test_public_repository.py) checks that no
 real EIN, contact detail, data file or secret has been committed. Run it before you push: this
-repository is public.
+repository is public. [The guide for contributors](CONTRIBUTING.md) covers pull requests and reviews.
 
 | Path | What's there |
 |---|---|
