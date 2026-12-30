@@ -71,6 +71,27 @@ def day_to_give(last_filed: Month, ends_in: int, as_of: dt.date) -> dt.date:
     return other if as_of <= other < rule else rule
 
 
+def forms_missed(last_filed: Month, ends_in: int, today: dt.date) -> int:
+    """How many of the two forms after its last one a group has missed: 0, 1 or 2.
+
+    After two, the next one is the third in a row, and missing that costs the status.
+    """
+    days = [day_to_give(last_filed.plus(-12 * left), ends_in, dt.date.min) for left in (2, 1)]
+    return sum(day < today for day in days)
+
+
+def first_due_dates(since: Month, ends_in: int) -> list[dt.date]:
+    """The first three due dates of a group that became tax-exempt, or got that status back.
+
+    The tax year of that month counts as the first. Without any filing, the third date costs the
+    status: 74% of 12,314 such groups lost it on that day in 2026. But 15% of those whose second
+    date it was lost it, too, and 1.5% on their first. They must have existed for longer.
+    """
+    ends_in = ends_in or 12
+    before = Month(since.year - (since.month <= ends_in), ends_in)
+    return [filing_deadline(before.plus(12 * years)).due for years in (1, 2, 3)]
+
+
 @cache
 def could_lose_status(last_filed: Month, first: dt.date, until: dt.date) -> bool:
     """Whether that can happen between two days, whatever month its tax years end in now."""

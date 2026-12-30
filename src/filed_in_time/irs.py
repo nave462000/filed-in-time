@@ -65,8 +65,8 @@ class Group(NamedTuple):
     filing_code: str
     last_return: Month | None
     """The latest tax year it filed any form for. None if it has never filed."""
-    recognized: int | None
-    """The year the IRS recognized its status."""
+    recognized: Month | None
+    """When the IRS recognized its status."""
     category: str = ""
     """What kind of group it is, as an NTEE code such as A65. Often blank."""
     tax_year_ends_in: int = 0
@@ -93,7 +93,8 @@ class Revocation(NamedTuple):
 
     ein: str
     listed: dt.date
-    reinstated: bool
+    reinstated: dt.date | None
+    """When the group got its status back, if it did."""
 
 
 Record = TypeVar("Record")
@@ -119,7 +120,8 @@ def read_revocations(path: Path, count: RowCount | None = None) -> Iterator[Revo
     def make(row: Row) -> Revocation:
         if len(row) != 12:
             raise ValueError
-        return Revocation(_ein(row[0]), _revocation_date(row[9]), row[11] != "")
+        reinstated = _date(row[11]) if row[11] else None
+        return Revocation(_ein(row[0]), _revocation_date(row[9]), reinstated)
 
     return _read(_pipe_rows(path), make, path.name, count)
 
@@ -187,7 +189,7 @@ def _group(
         affiliation=affiliation,
         filing_code=code.zfill(2),
         last_return=_optional_month(period),
-        recognized=_optional_year(ruling),
+        recognized=_recognized(ruling),
         category="" if category == "NA" else category,
         tax_year_ends_in=int(ends_in) if ends_in.zfill(2) in _MONTHS else 0,
     )
@@ -270,23 +272,30 @@ def _optional_month(yyyymm: str) -> Month | None:
 
 
 @cache
-def _optional_year(yyyymm: str) -> int | None:
-    """Just the year, because some old recognition dates have 00 for the month."""
-    return None if yyyymm in _BLANK else int(yyyymm[:-2])
+def _recognized(yyyymm: str) -> Month | None:
+    """The month of a recognition date. Some old ones have 00 there, and count as January."""
+    if yyyymm in _BLANK:
+        return None
+    return _month(int(yyyymm[:-2]), int(yyyymm[-2:]) or 1)
 
 
 _MONTH_NAMES = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 
 
 @cache
+def _date(text: str) -> dt.date:
+    """A date like 15-MAY-2026."""
+    day, month, year = text.split("-")
+    return dt.date(int(year), _MONTH_NAMES.index(month) + 1, int(day))
+
+
 def _revocation_date(text: str) -> dt.date:
-    """A date like 15-MAY-2026, corrected for the 2020 extension.
+    """The date of a loss, corrected for the 2020 extension.
 
     Forms due from April 1 to July 14, 2020 became due on July 15, but the list still shows
     the old dates: https://www.irs.gov/charities-non-profits/tax-exempt-organization-search-bulk-data-downloads
     """
-    day, month, year = text.split("-")
-    date = dt.date(int(year), _MONTH_NAMES.index(month) + 1, int(day))
+    date = _date(text)
     if dt.date(2020, 4, 1) <= date <= dt.date(2020, 7, 14):
         return dt.date(2020, 7, 15)
     return date

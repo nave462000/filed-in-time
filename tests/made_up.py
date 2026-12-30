@@ -33,7 +33,7 @@ def group(number: int = 1, **changes: object) -> Group:
         affiliation="3",
         filing_code="02",
         last_return=Month(2023, 12),
-        recognized=2010,
+        recognized=Month(2010, 3),
     )
     return usual._replace(**changes)  # type: ignore[arg-type]
 
@@ -60,6 +60,7 @@ def write_irs_files(
     last_filed: dict[int, Month] | None = None,
     then: Sequence[Group] = (),
     lost: Iterable[int] = (),
+    got_it_back: Collection[int] = (),
     published: tuple[str, str] = ("2026-12-07", "2026-12-24"),
     barred: dict[int, str] | None = None,
     closed: Collection[int] = (),
@@ -87,7 +88,7 @@ def write_irs_files(
         data_dir,
         sources.REVOCATIONS,
         "2026-12-08",
-        ["|".join([f"{n:09d}", *[""] * 8, "15-MAY-2026", "", ""]) for n in lost],
+        [f"{n:09d}{'|' * 9}15-MAY-2026||{'16-JUN-2026' if n in got_it_back else ''}" for n in lost],
     )
     return data_dir
 
@@ -221,7 +222,7 @@ def write_list(data_dir: Path, source: Source, published: str, groups: Sequence[
             writer.writerow(
                 (
                     g.ein, g.name, g.chapter, g.city, g.state, g.group_number, g.affiliation,
-                    g.filing_code, month(g.last_return), f"{g.recognized or 0}01", g.category,
+                    g.filing_code, month(g.last_return), month(g.recognized), g.category,
                     g.tax_year_ends_in or "",
                 )
             )  # fmt: skip

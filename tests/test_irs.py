@@ -77,7 +77,7 @@ def test_the_irs_list_and_the_archive_read_the_same(data_dir: Path) -> None:
     assert chapter.is_small
     assert chapter.last_return == Month(2022, 12)
     assert groups["000000017"].last_return is None
-    assert groups["000000017"].recognized == 2023
+    assert groups["000000017"].recognized == Month(2023, 6)
 
 
 def test_keeps_a_group_whose_recognition_date_has_no_month(tmp_path: Path) -> None:
@@ -87,7 +87,7 @@ def test_keeps_a_group_whose_recognition_date_has_no_month(tmp_path: Path) -> No
         "EIN,NAME,SORT_NAME,CITY,STATE,GROUP,AFFILIATION,FILING_REQ_CD,TAX_PERIOD,RULING,NTEE_CD,"
         "ACCT_PD\n000000001,OLD PARENT,,FRESNO,CA,0212,6,01,202605,190900,,05\n"
     )
-    assert [group.recognized for group in irs.read_groups([path])] == [1909]
+    assert [group.recognized for group in irs.read_groups([path])] == [Month(1909, 1)]
 
 
 def test_reads_the_month_in_which_tax_years_end_now(tmp_path: Path) -> None:
@@ -102,8 +102,8 @@ def test_reads_the_month_in_which_tax_years_end_now(tmp_path: Path) -> None:
 def test_reads_every_loss_of_status(data_dir: Path) -> None:
     path = sources.latest(sources.REVOCATIONS, data_dir).path
     revocations = list(irs.read_revocations(path))
-    assert ("000000011", dt.date(2026, 5, 15), False) in revocations
-    assert ("000000016", dt.date(2026, 5, 15), True) in revocations
+    assert ("000000011", dt.date(2026, 5, 15), None) in revocations
+    assert ("000000016", dt.date(2026, 5, 15), dt.date(2026, 9, 20)) in revocations
     assert len(revocations) == 7
 
 
@@ -121,9 +121,11 @@ def test_reads_every_loss_of_status(data_dir: Path) -> None:
 def test_corrects_the_2020_dates_the_irs_says_are_wrong(
     tmp_path: Path, listed: str, actual: dt.date
 ) -> None:
-    row = "|".join(["1", *[""] * 8, listed, "", ""])
-    path = zipped(tmp_path / "x.zip", row)
-    assert list(irs.read_revocations(path)) == [("000000001", actual, False)]
+    rows = ("|".join(["1", *[""] * 8, listed, "", back]) for back in ("", "01-JUN-2020"))
+    path = zipped(tmp_path / "x.zip", "\n".join(rows))
+    # Only the dates of losses are wrong.
+    expected = [("000000001", actual, None), ("000000001", actual, dt.date(2020, 6, 1))]
+    assert list(irs.read_revocations(path)) == expected
 
 
 @pytest.mark.parametrize("ein", ["", "12345678X", "1234567890", "00-0000001"])

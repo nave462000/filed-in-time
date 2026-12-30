@@ -143,7 +143,7 @@ def _look_up(
     for ein in wanted:
         filing, found = filings.get(ein), groups.get(ein)
         if found and found.is_parent:
-            status, last_filed = risk.assess_office(found, filing)
+            status, last_filed = risk.assess_by_any_form(found, filing)
         else:
             status = risk.assess(filing, found) if filing else Status.MISSING
             last_filed = filing.year_end if filing else None
@@ -156,7 +156,7 @@ def _look_up(
         # Nobody can say anything about a head office that isn't there. It may have lost its status.
         left_out[who] = (screen.first_reason(theirs) or "") if theirs else _NO_OFFICE
         for office in theirs:
-            status, last_filed = risk.assess_office(office, filings.get(office.ein))
+            status, last_filed = risk.assess_by_any_form(office, filings.get(office.ein))
             if status is Status.CLOSED:
                 left_out[who] = _OFFICE_CLOSED
             if status is Status.AT_RISK and last_filed:

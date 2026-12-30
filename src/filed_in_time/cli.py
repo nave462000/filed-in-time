@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from filed_in_time import (
+    check,
     irs,
     mail,
     messages,
@@ -52,6 +53,7 @@ _EXPECTED = (
     trial.PlanError,
     websites.OfflineError,
     review.PortError,
+    check.CheckError,
 )
 
 
@@ -72,6 +74,18 @@ def _parser() -> argparse.ArgumentParser:
         help="where downloads and everything private are kept (default: ./data, which git ignores)",
     )
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
+
+    own = commands.add_parser(
+        "check", help="see how your own groups stand, by their tax IDs. Nothing is saved or sent"
+    )
+    own.add_argument(
+        "given",
+        nargs="+",
+        metavar="EIN_OR_FILE",
+        help="a tax ID (EIN), or a text or CSV file with any number of them in it",
+    )
+    _add_date(own, "--today", _today(), "count from this day")
+    own.set_defaults(run=_check)
 
     fetch = commands.add_parser(
         "fetch", help="download any public file that has changed, and save this month's snapshot"
@@ -232,6 +246,13 @@ def _add_date(
         metavar="YYYY-MM-DD",
         help=f"{description} (default: {default})",
     )
+
+
+def _check(args: argparse.Namespace) -> None:
+    eins, unread = check.tax_ids(args.given)
+    check.download(args.data_dir)
+    answer = check.look_up(eins, args.data_dir, args.today)
+    print(check.to_text(answer, unread, args.today), end="")
 
 
 def _fetch(args: argparse.Namespace) -> None:
