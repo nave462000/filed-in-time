@@ -7,15 +7,20 @@ filed. Every rule here applies to each message at the moment it would go.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Sequence, Set
 from email.errors import MessageError
+from functools import cache
 from pathlib import Path
 from typing import NamedTuple
 
-from filed_in_time import irs, mail, risk, sources, trial
+from filed_in_time import irs, mail, risk, screening, sources, trial
+from filed_in_time.irs import Group
 from filed_in_time.mail import Mailer, RefusedError, Settings
 from filed_in_time.messages import UNKNOWN_SENDER, Sender, long_date, same_address
+from filed_in_time.screening import Screen
+from filed_in_time.sources import CachedFile
 from filed_in_time.store import (
     BY_HAND,
     MADE_UP,
@@ -34,6 +39,8 @@ OLDEST_FILES = dt.timedelta(days=45)
 
 _WRITE_AGAIN = "Write it again with --draft --replace."
 
+_NO_OFFICE = "its head office isn't on the IRS's list of active nonprofits"
+
 _LONGEST_SEND = dt.timedelta(minutes=10)
 """Far longer than one message can take, with every step limited to half a minute."""
 
@@ -44,31 +51,88 @@ _GAP = 30.0
 def refresh_standings(data_dir: Path, store: Store) -> dt.date:
     """Look up every group we've drafted for or researched, unless that's done for these files.
 
-    One that the files don't have is noted as such, so an earlier answer can't linger. Returns the
-    date of the older of the two IRS files that say who is at risk.
+    One that the files don't have is noted as such, so an earlier answer can't linger. The groups
+    and parent organizations that a public authority has acted against are noted as well. Returns
+    the date of the older of the two IRS files that say who is at risk.
     """
-    epostcards = sources.latest(sources.EPOSTCARDS, data_dir)
-    active = [sources.latest(source, data_dir) for source in sources.ACTIVE_LIST]
-    as_of = min(file.published for file in (epostcards, *active))
-    # Any of them changing matters, not just the oldest one.
-    files = " ".join(str(file.published) for file in (epostcards, *active))
-    known = store.standings()
-    wanted = store.subjects()
-    if any(ein not in known or known[ein].files != files for ein in wanted):
-        filings = {f.ein: f for f in irs.read_filings(epostcards.path) if f.ein in wanted}
-        groups = {g.ein: g for g in irs.read_groups(f.path for f in active) if g.ein in wanted}
-        standings = {}
-        for ein in wanted:
-            filing, group = filings.get(ein), groups.get(ein)
-            standings[ein] = Standing(
-                risk.assess(filing, group) if filing else risk.Status.MISSING,
-                filing.year_end if filing else None,
-                as_of,
-                group is not None and group.is_parent,
-                files,
-            )
-        store.save_standings(standings)
-    return as_of
+    while True:
+        files = _Files.newest(data_dir)
+        mark, known = files.mark(), store.standings()
+        wanted, parents = store.subjects(), store.parents()
+        if all(ein in known and known[ein].files == mark for ein in wanted) and all(
+            store.screened_on(f"parent:{number}") for number in parents
+        ):
+            return files.as_of
+        standings, left_out = _look_up(files, wanted, parents, screening.load(data_dir), mark)
+        # If newer files came in while we were reading, another window may be done with those. Then
+        # what we've found is out of date, and mustn't replace it.
+        if _Files.newest(data_dir).mark() == mark:
+            # The standings come last. They're what says that all of this is done.
+            store.save_screening(left_out, min(file.checked for file in files.lists).date())
+            store.save_standings(standings)
+
+
+class _Files(NamedTuple):
+    """The files that say who may hear from us."""
+
+    epostcards: CachedFile
+    active: tuple[CachedFile, ...]
+    lists: tuple[CachedFile, ...]
+
+    @classmethod
+    def newest(cls, data_dir: Path) -> _Files:
+        return cls(
+            sources.latest(sources.EPOSTCARDS, data_dir),
+            tuple(sources.latest(source, data_dir) for source in sources.ACTIVE_LIST),
+            tuple(sources.latest(source, data_dir) for source in sources.LISTS),
+        )
+
+    @property
+    def as_of(self) -> dt.date:
+        return min(file.published for file in (self.epostcards, *self.active))
+
+    def mark(self) -> str:
+        """Changes with any new file, not only the oldest, and with an update of this program."""
+        every = (self.epostcards, *self.active, *self.lists)
+        marks = [f"{file.published}/{file.checked.timestamp():.0f}" for file in every]
+        return " ".join([*marks, _program()])
+
+
+@cache
+def _program() -> str:
+    """A mark that changes with this program, so that a corrected rule reaches everyone."""
+    code = b"".join(path.read_bytes() for path in sorted(Path(__file__).parent.glob("*.py")))
+    return hashlib.sha256(code).hexdigest()[:8]
+
+
+def _look_up(
+    files: _Files, wanted: Set[str], parents: Set[str], screen: Screen, mark: str
+) -> tuple[dict[str, Standing], dict[str, str]]:
+    """How each group stands, and why nobody may write to an organization, or a blank if we may."""
+    filings = {f.ein: f for f in irs.read_filings(files.epostcards.path) if f.ein in wanted}
+    groups: dict[str, Group] = {}
+    # A parent organization goes by what's known about its head office.
+    offices: dict[str, list[Group]] = {f"parent:{number}": [] for number in parents}
+    for group in irs.read_groups(file.path for file in files.active):
+        if group.ein in wanted:
+            groups[group.ein] = group
+        if group.is_parent and group.group_number in parents:
+            offices[f"parent:{group.group_number}"].append(group)
+    standings = {}
+    for ein in wanted:
+        filing, found = filings.get(ein), groups.get(ein)
+        standings[ein] = Standing(
+            risk.assess(filing, found) if filing else risk.Status.MISSING,
+            filing.year_end if filing else None,
+            files.as_of,
+            found is not None and found.is_parent,
+            mark,
+        )
+        offices[f"group:{ein}"] = [found] if found else []
+    left_out = {who: screen.first_reason(them) or "" for who, them in offices.items()}
+    # Nobody can say anything about a head office that isn't there. It may have lost its status.
+    left_out |= {f"parent:{n}": _NO_OFFICE for n in parents if not offices[f"parent:{n}"]}
+    return standings, left_out
 
 
 def reasons_to_wait(
@@ -105,8 +169,16 @@ def reasons_to_wait(
             reasons.append("The email it answers has turned out to be about someone else.")
         return reasons
 
-    whom, _, ein = draft.organization_key.partition(":")
-    if whom == "group" and not store.holds_up(ein):
+    whom, _, number = draft.organization_key.partition(":")
+    checked = store.screened_on(draft.organization_key)
+    if left_out := store.left_out().get(draft.organization_key):
+        reasons.append(f"This organization is left out, because {left_out}.")
+    elif checked is None or today - checked > OLDEST_FILES:
+        reasons.append(
+            "It hasn't been checked against recent lists of who to leave out. "
+            "Run: filed-in-time fetch"
+        )
+    if whom == "group" and not store.holds_up(number):
         reasons.append("You haven't confirmed its contact on the Research tab.")
     if store.has_answered(draft.organization_key):
         reasons.append("They've been in touch, so no more outreach. See the Replies page.")
@@ -233,16 +305,16 @@ def send_all(
     sender: Sender,
     settings: Settings,
     today: dt.date,
-    newest: dt.date,
+    look_up: Callable[[], dt.date],
     say: Callable[[str], None] = print,
     pause: Callable[[float], None] = time.sleep,
 ) -> int:
     """Send up to the daily limit. Returns how many went out.
 
-    Each message is checked again just before it goes. It's put together completely and recorded
-    first, so if the connection breaks at the wrong moment, nothing is ever sent a second time by
-    itself. If the server refuses anything but a dead address, the run stops, because the problem
-    is probably ours.
+    Each message is checked again just before it goes, on the newest files, which `look_up` goes
+    through. It's put together completely and recorded first, so if the connection breaks at the
+    wrong moment, nothing is ever sent a second time by itself. If the server refuses anything but
+    a dead address, the run stops, because the problem is probably ours.
     """
     check_ready(settings, sender)
     count = 0
@@ -252,7 +324,7 @@ def send_all(
             break
         if count:
             pause(_GAP)
-        if draft.channel != "email" or reasons_to_wait(draft, store, today, newest, sender):
+        if draft.channel != "email" or reasons_to_wait(draft, store, today, look_up(), sender):
             continue
         message_id = mail.new_message_id(settings)
         try:

@@ -10,7 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import tomllib
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -116,17 +116,21 @@ def draft_groups(
     findings: list[Finding],
     sender: Sender,
     standings: Mapping[str, Standing],
+    left_out: Container[str],
     first_sent: Mapping[str, Sent] | None = None,
 ) -> list[Draft]:
     """Write one message for each group whose email address or web form a person has checked.
 
-    `standings` say where each group stands in the newest IRS files. One that has filed since it
-    was researched gets no message. Given `first_sent`, write reminders, as for parents.
+    `standings` say where each group stands in the newest files. One that has filed since it was
+    researched gets no message, nor does one that's `left_out`, because an authority has acted
+    against it. Given `first_sent`, write reminders, as for parents.
     """
     drafts = []
     for finding in findings:
         target, contact = finding.target, finding.answer["contact"]
         if not finding.holds_up or not survey.can_be_written_to(finding.answer):
+            continue
+        if finding.organization_key in left_out:
             continue
         standing = standings.get(target.ein)
         if not standing or (standing.status, standing.last_filed) != (
@@ -137,7 +141,7 @@ def draft_groups(
         if standing.is_parent:
             continue  # It hears from us about its chapters, and once is enough.
         target = target._replace(as_of=standing.as_of)
-        key = f"group:{target.ein}"
+        key = finding.organization_key
         if first_sent is not None and key not in first_sent:
             continue
         first = first_sent[key] if first_sent is not None else None

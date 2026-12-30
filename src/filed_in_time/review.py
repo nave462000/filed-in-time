@@ -12,7 +12,7 @@ import re
 import secrets
 import traceback
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -26,6 +26,7 @@ from filed_in_time.store import (
     ANSWER,
     ApprovalError,
     Draft,
+    Finding,
     HandCheck,
     Kind,
     SavedReply,
@@ -83,6 +84,15 @@ def make_server(
         _today = staticmethod(today)
 
     return ThreadingHTTPServer((_HOST, port), Handler)
+
+
+def _same_contact(finding: Finding, others: Iterable[Finding]) -> list[Finding]:
+    """The other groups that would be written to at the same address."""
+
+    def contact(of: Finding) -> str:
+        return messages.same_address((of.answer["contact"] or {"value": ""})["value"])
+
+    return [f for f in others if f is not finding and contact(f) and contact(f) == contact(finding)]
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -161,7 +171,8 @@ class _Handler(BaseHTTPRequestHandler):
             if reply:
                 return self._reply(store, reply, notice)
         if path == "/research":
-            body = review_pages.finding_list(store.findings(), trial.FEWEST)
+            left_out = self._left_out(store)
+            body = review_pages.finding_list(store.findings(), left_out, trial.FEWEST)
             return review_pages.page("Research", body, "Research", notice)
         if match := re.fullmatch(r"/drafts/([\w:]+)(/edit)?", path):
             draft = store.draft(match[1])
@@ -171,10 +182,15 @@ class _Handler(BaseHTTPRequestHandler):
             if draft:
                 return self._draft(store, draft, notice)
         if match := re.fullmatch(r"/research/(\d{9})", path):
-            for finding in store.findings():
-                if finding.target.ein == match[1]:
-                    body = review_pages.finding_detail(finding, self._token)
-                    return review_pages.page("Research", body, "Research", notice)
+            findings = {finding.target.ein: finding for finding in store.findings()}
+            if finding := findings.get(match[1]):
+                body = review_pages.finding_detail(
+                    finding,
+                    self._left_out(store).get(finding.organization_key, ""),
+                    [f.target.name.title() for f in _same_contact(finding, findings.values())],
+                    self._token,
+                )
+                return review_pages.page("Research", body, "Research", notice)
         raise _RefusedError(HTTPStatus.NOT_FOUND, "There's nothing at this address.")
 
     def _reply(self, store: Store, reply: SavedReply, notice: str) -> Html:
@@ -201,6 +217,11 @@ class _Handler(BaseHTTPRequestHandler):
         )
         return review_pages.page(draft.organization, body, "Drafts", notice)
 
+    def _left_out(self, store: Store) -> dict[str, str]:
+        """Who public lists leave out, and why, going by the newest files here."""
+        self._newest(store)
+        return store.left_out()
+
     def _reasons(self, store: Store, draft: Draft) -> list[str]:
         sender = messages.load_sender(self._data_dir)
         return sending.reasons_to_wait(draft, store, self._today(), self._newest(store), sender)
@@ -221,9 +242,11 @@ class _Handler(BaseHTTPRequestHandler):
                 form["usable"],
                 form.get("note", "").strip(),
                 dt.datetime.now(tz=dt.UTC).date(),
+                "left_out" in form,
             )
             store.save_hand_check(match[1], check)
-            following = review_pages.next_to_check(store.findings(), after=match[1])
+            left_out = self._left_out(store)
+            following = review_pages.next_to_check(store.findings(), left_out, after=match[1])
             if following:
                 return _Redirect(f"/research/{following.target.ein}?done=next")
             return _Redirect("/research?done=saved")

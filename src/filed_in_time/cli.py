@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import functools
 import getpass
 import os
 import sys
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -23,14 +25,17 @@ from filed_in_time import (
     report,
     research,
     review,
+    screening,
     sending,
     snapshot,
     sources,
     survey,
     trial,
+    visit,
     websites,
 )
 from filed_in_time.deadlines import loss_deadline
+from filed_in_time.research import Target
 from filed_in_time.store import Draft, Store, StoreError, open_store
 
 if TYPE_CHECKING:
@@ -45,6 +50,7 @@ _EXPECTED = (
     StoreError,
     mail.MailError,
     trial.PlanError,
+    websites.OfflineError,
 )
 
 
@@ -67,7 +73,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
 
     fetch = commands.add_parser(
-        "fetch", help="download any IRS file that has changed, and save this month's snapshot"
+        "fetch", help="download any public file that has changed, and save this month's snapshot"
     )
     fetch.set_defaults(run=_fetch)
 
@@ -105,6 +111,9 @@ def _parser() -> argparse.ArgumentParser:
     free.add_argument("--state", help="only groups in this state (default: all of them)")
     free.add_argument("--limit", type=int, help="read only this many more for now")
     free.add_argument("--seed", type=int, default=2027, help="for the order (default: 2027)")
+    free.add_argument(
+        "--again", action="store_true", help="also try the sites again that didn't open last time"
+    )
     free.add_argument("--totals", action="store_true", help="only print totals. Names no one")
     free.set_defaults(run=_websites)
 
@@ -225,15 +234,25 @@ def _add_date(
 
 
 def _fetch(args: argparse.Namespace) -> None:
-    for source in sources.ALL:
-        cached, downloaded = sources.fetch(source, args.data_dir)
+    failures = []
+    for source in (*sources.IRS, *sources.LISTS):
+        try:
+            cached, downloaded = sources.fetch(source, args.data_dir)
+        except sources.DownloadError as error:
+            failures.append(f"\n- {error}")  # The others are still worth having.
+            continue
         news = "downloaded" if downloaded else "already have"
         print(f"{source.name}: {news} the copy from {cached.published}", flush=True)
+        if source is sources.EPOSTCARDS:
+            _save_snapshot(cached, args.data_dir)
+    if failures:
+        raise sources.DownloadError(f"couldn't download everything:{''.join(failures)}")
 
-    epostcards = sources.latest(sources.EPOSTCARDS, args.data_dir)
-    path = snapshot.path_for(epostcards.published, args.data_dir)
+
+def _save_snapshot(epostcards: sources.CachedFile, data_dir: Path) -> None:
+    path = snapshot.path_for(epostcards.published, data_dir)
     if not path.exists():
-        snapshot.save(irs.read_filings(epostcards.path), epostcards.published, args.data_dir)
+        snapshot.save(irs.read_filings(epostcards.path), epostcards.published, data_dir)
         print(f"snapshot saved: {path}")
 
 
@@ -281,17 +300,33 @@ def _claude() -> Iterator[Anthropic]:
         sys.exit(f"filed-in-time: Claude API: {error}")
 
 
+def _screened(args: argparse.Namespace, targets: list[Target]) -> list[Target]:
+    """Drop the groups that a public authority has acted against, and say how many."""
+    screen = screening.load(args.data_dir)
+    kept = [t for t in targets if not screen.reason(t.ein, t.name, t.city, t.state)]
+    if left_out := len(targets) - len(kept):
+        print(
+            f"{left_out:,} of {len(targets):,} groups are left out, because a public authority has "
+            "acted against them."
+        )
+    return kept
+
+
 def _websites(args: argparse.Namespace) -> None:
     with open_store(args.data_dir) as store:
         if not args.totals:
             targets = research.find_targets(args.data_dir, args.today, args.due, args.state)
-            single = [target for target in targets if not target.is_chapter]
-            readable = websites.worth_reading(single)
+            single = _screened(args, [target for target in targets if not target.is_chapter])
+            filings = irs.read_filings(sources.latest(sources.EPOSTCARDS, args.data_dir).path)
+            givers = Counter(visit.same_site(f.website) for f in filings if f.website)
+            readable = websites.worth_reading(single, givers)
             print(f"{len(readable):,} of {len(single):,} single groups gave a site of their own.")
-            # The random sample is left to Claude. Otherwise it would no longer be a fair one.
-            known = store.sites().keys() | {target.ein for target in store.sample()}
-            in_order = research.draw(readable, len(readable), args.seed)
-            waiting = [target for target in in_order if target.ein not in known][: args.limit]
+            again = websites.WORTH_ANOTHER_TRY if args.again else ()
+            # The random sample is left to Claude, or we couldn't tell how well Claude does.
+            known = {target.ein for target in store.sample()}
+            known |= {ein for ein, how in store.sites().items() if how not in again}
+            in_order = sorted((research.place(target, args.seed), target) for target in readable)
+            waiting = [entry for entry in in_order if entry[1].ein not in known][: args.limit]
             if waiting:
                 print(f"Reading {len(waiting):,}. You can stop with Ctrl-C and go on later.")
             try:
@@ -308,7 +343,9 @@ def _research(args: argparse.Namespace) -> None:
             sending.refresh_standings(args.data_dir, store)
             first_sent = sending.due_a_reminder(store, args.today) if args.remind else None
             findings = store.findings()
-            drafts = outreach.draft_groups(findings, _sender(args), store.standings(), first_sent)
+            drafts = outreach.draft_groups(
+                findings, _sender(args), store.standings(), store.left_out(), first_sent
+            )
         _save(args, drafts)
         waiting = [f for f in findings if not f.hand_check and survey.is_usable(f.answer)]
         if waiting:
@@ -323,13 +360,12 @@ def _research(args: argparse.Namespace) -> None:
         drawn = {target.ein for target in store.sample()}
         if len(drawn) < args.sample:
             targets = research.find_targets(args.data_dir, args.today, args.due, args.state)
-            # Nobody has to pay for a contact that a group's own website gives for free.
-            known = drawn | {finding.target.ein for finding in store.findings()}
-            others = [target for target in targets if target.ein not in known]
+            others = _screened(args, [target for target in targets if target.ein not in drawn])
             more = research.draw(others, args.sample - len(drawn), args.seed)
             store.save_sample(more)
             print(f"Drew {len(more)} of {len(others):,} groups, with seed {args.seed}.")
-        targets = store.sample()[: args.limit]
+        # A group may have been drawn before it was on a list.
+        targets = _screened(args, store.sample()[: args.limit])
         with _claude() as client:
             survey.run(client, store, targets, args.today, args.budget)
 
@@ -337,7 +373,8 @@ def _research(args: argparse.Namespace) -> None:
 def _send(args: argparse.Namespace) -> None:
     today, sender = _today(), _sender(args)
     with open_store(args.data_dir) as store:
-        newest = sending.refresh_standings(args.data_dir, store)
+        look_up = functools.partial(sending.refresh_standings, args.data_dir, store)
+        newest = look_up()
         if args.now:
             settings = mail.load_settings(args.data_dir)
             sending.check_ready(settings, sender)
@@ -355,7 +392,7 @@ def _send(args: argparse.Namespace) -> None:
         print()
         try:
             with mail.SmtpMailer(settings, password) as mailer:
-                sending.send_all(store, mailer, outlook.ready, sender, settings, today, newest)
+                sending.send_all(store, mailer, outlook.ready, sender, settings, today, look_up)
         except (mail.RefusedError, OSError) as error:
             sys.exit(
                 f"filed-in-time: stopped, because of a problem with the mail server: {error}\n"

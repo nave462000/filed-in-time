@@ -160,7 +160,7 @@ def test_a_reminder_goes_to_the_address_the_owner_corrected(data: Path) -> None:
 
 def test_a_parent_gets_no_second_message_as_a_single_group() -> None:
     parent = {TARGET.ein: STILL[TARGET.ein]._replace(is_parent=True)}
-    assert outreach.draft_groups([FOUND], PAT, parent) == []
+    assert outreach.draft_groups([FOUND], PAT, parent, ()) == []
 
 
 def test_parents_prints_names_only_when_asked_to(
@@ -232,7 +232,7 @@ SENT = Sent(
 
 
 def draft_group(finding: Finding) -> Draft:
-    (draft,) = outreach.draft_groups([finding], PAT, STILL)
+    (draft,) = outreach.draft_groups([finding], PAT, STILL, ())
     return draft
 
 
@@ -265,15 +265,20 @@ def test_drafts_a_message_to_a_group_with_the_evidence_behind_it() -> None:
 )
 def test_no_message_without_a_usable_written_address(changes: dict[str, object]) -> None:
     finding = FOUND._replace(answer={**ANSWER, **changes})
-    assert outreach.draft_groups([finding], PAT, STILL) == []
+    assert outreach.draft_groups([finding], PAT, STILL, ()) == []
 
 
 @pytest.mark.parametrize(
     "check",
-    [None, HandCheck("unsure", "yes", "", TODAY), HandCheck("yes", "no", "", TODAY)],
+    [
+        None,
+        HandCheck("unsure", "yes", "", TODAY),
+        HandCheck("yes", "no", "", TODAY),
+        HandCheck("yes", "yes", "", TODAY, left_out=True),
+    ],
 )
 def test_no_message_until_a_person_has_confirmed_the_contact(check: HandCheck | None) -> None:
-    assert outreach.draft_groups([FOUND._replace(hand_check=check)], PAT, STILL) == []
+    assert outreach.draft_groups([FOUND._replace(hand_check=check)], PAT, STILL, ()) == []
 
 
 @pytest.mark.parametrize(
@@ -284,14 +289,19 @@ def test_no_message_until_a_person_has_confirmed_the_contact(check: HandCheck | 
         {TARGET.ein: STILL[TARGET.ein]._replace(last_filed=Month(2026, 12))},
     ],
 )
-def test_no_message_to_a_group_that_has_filed_since(standings: dict[str, Standing]) -> None:
-    assert outreach.draft_groups([FOUND], PAT, standings) == []
+def test_no_message_to_a_group_that_has_filed(standings: dict[str, Standing]) -> None:
+    assert outreach.draft_groups([FOUND], PAT, standings, ()) == []
+
+
+def test_no_message_to_a_group_that_is_left_out() -> None:
+    assert outreach.draft_groups([FOUND], PAT, STILL, {"group:000000001": "of an order"}) == []
+    assert outreach.draft_groups([FOUND], PAT, STILL, {"group:000000002": "of an order"})
 
 
 def test_a_reminder_says_when_we_first_wrote_and_goes_only_to_those_due_one() -> None:
-    assert outreach.draft_groups([FOUND], PAT, STILL, {}) == []
+    assert outreach.draft_groups([FOUND], PAT, STILL, (), {}) == []
     first_sent = {"group:000000001": SENT}
-    (draft,) = outreach.draft_groups([FOUND], PAT, STILL, first_sent)
+    (draft,) = outreach.draft_groups([FOUND], PAT, STILL, (), first_sent)
     assert draft.key == "group:000000001:reminder"
     assert draft.address == "corrected@garden.example", "where the first message really went"
     assert draft.message.subject.startswith("Reminder: Example Garden Club could lose")

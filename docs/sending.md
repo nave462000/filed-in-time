@@ -16,6 +16,7 @@ can't. Then every one of these is checked again in the moment before each messag
 | It's signed | With the owner's own name and postal address |
 | Its contact holds up | For a single group, the owner has to have [checked it](review.md#checking-contacts) against its sources |
 | It hasn't gone out | One message to an organization, and at most one reminder, three weeks later or more |
+| Nobody has acted against it | The group or head office isn't on [a public list](screening.md) of barred, revoked or sanctioned organizations. We've looked for newer lists in the last 45 days. And the owner hasn't left the group out |
 | They haven't answered | Any reply ends our outreach, by email or otherwise. One that looks automatic counts too, until the owner has read it |
 | Nothing from them is unread | An unread email also holds back any other message to the same address, such as one about a second group |
 | They haven't asked us to stop | That covers the organization, whoever asked and every address we've used for it. So does being unhappy with us, once the owner has marked a reply that way |
@@ -86,7 +87,7 @@ settings, and whether a "stop" comes through. This uses a folder of its own, so 
 stay as they are:
 
 ```bash
-mkdir data/rehearsal && cp data/*.toml data/rehearsal/ && ln -s ../irs data/rehearsal/irs
+mkdir data/rehearsal && cp data/*.toml data/rehearsal/ && ln -s ../irs ../lists data/rehearsal/
 ```
 
 In `data/rehearsal/parents.toml`, keep one parent and put your own address in it. In

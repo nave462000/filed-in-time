@@ -10,7 +10,7 @@ import datetime as dt
 import json
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
@@ -245,6 +245,15 @@ CREATE TABLE sites (                    -- every website that was read, whatever
     read_at TEXT NOT NULL
 ) STRICT;
 """,
+    """
+CREATE TABLE screened (                 -- everyone we've looked up on the lists in screening.py
+    organization TEXT PRIMARY KEY,      -- "group:<EIN>" or "parent:<group number>", as in drafts
+    left_out     TEXT NOT NULL,         -- why nobody may write to it. Blank if we may
+    checked      TEXT NOT NULL          -- the day we last made sure to have the newest lists
+) STRICT;
+-- Whether the owner has decided not to write to a group, whatever the lists say.
+ALTER TABLE hand_checks ADD COLUMN left_out INTEGER NOT NULL DEFAULT 0;
+""",
 )
 """The database layout, one step for each version. Opening an older file adds what it's missing."""
 
@@ -318,7 +327,7 @@ class Standing(NamedTuple):
     as_of: dt.date
     is_parent: bool = False
     files: str = ""
-    """The dates of all the files this comes from."""
+    """A mark for the files this comes from, and for the program that read them."""
 
 
 class Sent(NamedTuple):
@@ -450,6 +459,8 @@ class HandCheck(NamedTuple):
     usable: str
     note: str
     checked_on: dt.date
+    left_out: bool = False
+    """Whether the owner would rather not write to this group, whatever the contact is like."""
 
 
 class Source(StrEnum):
@@ -470,10 +481,15 @@ class Finding(NamedTuple):
     source: Source = Source.CLAUDE
 
     @property
+    def organization_key(self) -> str:
+        """The same as a draft's."""
+        return f"group:{self.target.ein}"
+
+    @property
     def holds_up(self) -> bool:
-        """Whether a person has read the sources and found the group and its contact right."""
+        """Whether a person has read the sources and found that we can write to this contact."""
         check = self.hand_check
-        return check is not None and (check.same_group, check.usable) == ("yes", "yes")
+        return check is not None and (*check[:2], check.left_out) == ("yes", "yes", False)
 
     def evidence(self) -> list[Evidence]:
         """Every claim with its source, and what plain code found when it opened the page."""
@@ -827,12 +843,36 @@ class Store:
         rows = self._connection.execute("SELECT ein FROM subjects UNION SELECT ein FROM findings")
         return {row["ein"] for row in rows}
 
+    def parents(self) -> set[str]:
+        """The group number of every parent organization that a draft is for."""
+        rows = self._connection.execute("SELECT key FROM drafts WHERE key LIKE 'parent:%'")
+        return {row["key"].split(":")[1] for row in rows}
+
+    def save_screening(self, left_out: Mapping[str, str], checked: dt.date) -> None:
+        """Keep why nobody may write to each of these organizations, or a blank if we may."""
+        with self._together():
+            self._connection.executemany(
+                "INSERT OR REPLACE INTO screened (organization, left_out, checked) "
+                "VALUES (?, ?, ?)",
+                [(who, why, checked.isoformat()) for who, why in left_out.items()],
+            )
+
+    def left_out(self) -> dict[str, str]:
+        """Who nobody may write to, going by the public lists, and why."""
+        rows = self._connection.execute("SELECT * FROM screened WHERE left_out != ''")
+        return {row["organization"]: row["left_out"] for row in rows}
+
+    def screened_on(self, organization: str) -> dt.date | None:
+        """How recent the lists were that an organization was looked up on. None if it wasn't."""
+        query = "SELECT checked FROM screened WHERE organization = ?"
+        rows = self._connection.execute(query, (organization,))
+        return next((dt.date.fromisoformat(row["checked"]) for row in rows), None)
+
     def save_standings(self, standings: dict[str, Standing]) -> None:
         with self._together():
             self._connection.executemany(
                 "INSERT OR REPLACE INTO standings "
-                "(ein, status, last_filed, as_of, is_parent, files) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "(ein, status, last_filed, as_of, is_parent, files) VALUES (?, ?, ?, ?, ?, ?)",
                 [
                     (
                         ein,
@@ -1082,11 +1122,13 @@ class Store:
     ) -> None:
         """Note that a group's website was read. With an answer, there's a contact to check.
 
-        Nothing that's already known about the group is replaced.
+        A contact that was found before is never replaced.
         """
         with self._together():
             self._connection.execute(
-                "INSERT OR IGNORE INTO sites (ein, outcome, read_at) VALUES (?, ?, ?)",
+                "INSERT INTO sites (ein, outcome, read_at) VALUES (?1, ?2, ?3) "
+                "ON CONFLICT DO UPDATE SET outcome = ?2, read_at = ?3 "
+                "WHERE ein NOT IN (SELECT ein FROM findings)",
                 (target.ein, outcome, _now()),
             )
             if answer:
@@ -1112,14 +1154,24 @@ class Store:
 
     def save_hand_check(self, ein: str, check: HandCheck) -> None:
         self._connection.execute(
-            "INSERT OR REPLACE INTO hand_checks (ein, same_group, usable, note, checked_on) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (ein, check.same_group, check.usable, check.note, check.checked_on.isoformat()),
+            "INSERT OR REPLACE INTO hand_checks "
+            "(ein, same_group, usable, note, checked_on, left_out) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                ein,
+                check.same_group,
+                check.usable,
+                check.note,
+                check.checked_on.isoformat(),
+                check.left_out,
+            ),
         )
 
     def holds_up(self, ein: str) -> bool:
         """The same as `Finding.holds_up`, for one group."""
-        query = "SELECT 1 FROM hand_checks WHERE ein = ? AND same_group = 'yes' AND usable = 'yes'"
+        query = (
+            "SELECT 1 FROM hand_checks WHERE ein = ? AND same_group = 'yes' AND usable = 'yes' "
+            "AND NOT left_out"
+        )
         return any(self._connection.execute(query, (ein,)))
 
     def findings(self) -> list[Finding]:
@@ -1137,6 +1189,7 @@ class Store:
                     row["usable"],
                     row["note"],
                     dt.date.fromisoformat(row["checked_on"]),
+                    bool(row["left_out"]),
                 )
                 if row["same_group"]
                 else None,

@@ -76,7 +76,7 @@ status in 2023, 19% have had it restored.
 |---|---|---|
 | 1. Find | Downloads the IRS files, applies the rule and checks it against last year | Done |
 | 2. Parents | Ranks parent organizations by the chapters they're likely to lose, and drafts an email to each | Done |
-| 3. Research | Looks for a current public contact for each group, with a source for every claim | [596 contacts](results/2026-12-29-websites.md) from the groups' own websites. The deeper search with Claude is built, not yet run |
+| 3. Research | Looks for a current public contact for each group, with a source for every claim | [601 contacts](results/2026-12-29-websites.md) from the groups' own websites. The deeper search with Claude is built, not yet run |
 | 4. Review | Shows the owner each draft beside its evidence, to approve, edit or reject | Done |
 | 5. Send | Sends approved messages only, reads the replies and drafts answers | Built. How many went out, and what came back, will be in [the results](results) |
 | 6. Measure | Compares filing rates between groups told in February and groups told in April | Built, and [the plan](docs/test-plan.md) is fixed. Nothing measured yet |
@@ -122,6 +122,8 @@ IRS updates its files every month.
   IRS, and how to opt out.
 - **One message and at most one reminder.** Nothing more after a reply, an opt-out or a filing
   ([everything that's checked](docs/sending.md)).
+- **Some groups hear nothing from us.** Those a public authority has barred, sanctioned or stripped of
+  a state exemption are [left out](docs/screening.md), and so is any group the owner has doubts about.
 - **No list of at-risk groups is published here.** It would mostly help scammers. This repository
   holds totals only.
 - **Officers' names and home addresses stay out.** The IRS files contain them, and the code never
@@ -143,14 +145,16 @@ repository is public.
 |---|---|
 | [`deadlines.py`](src/filed_in_time/deadlines.py) | When a group's third missed filing costs it its status |
 | [`risk.py`](src/filed_in_time/risk.py) | Who counts as at risk |
+| [`screening.py`](src/filed_in_time/screening.py) | Who is left out, because a public authority has acted against them |
 | [`backtest.py`](src/filed_in_time/backtest.py) | What became of last year's groups |
-| [`irs.py`](src/filed_in_time/irs.py) | Readers for the IRS files |
+| [`irs.py`](src/filed_in_time/irs.py), [`names.py`](src/filed_in_time/names.py) | Readers for the IRS files, and comparing names that each source writes its own way |
 | [`sources.py`](src/filed_in_time/sources.py), [`snapshot.py`](src/filed_in_time/snapshot.py) | Dated downloads, and the monthly copy needed to measure results |
 | [`report.py`](src/filed_in_time/report.py) | Totals |
 | [`parents.py`](src/filed_in_time/parents.py) | The ranking of parent organizations |
 | [`outreach.py`](src/filed_in_time/outreach.py) | Turns research into drafts |
 | [`messages.py`](src/filed_in_time/messages.py) | The fixed wording, and the checks every message has to pass |
-| [`visit.py`](src/filed_in_time/visit.py), [`websites.py`](src/filed_in_time/websites.py) | Reads a group's own website politely, and judges whether it gives a contact worth checking |
+| [`visit.py`](src/filed_in_time/visit.py), [`robots.py`](src/filed_in_time/robots.py) | Reads a group's own website, politely and under the site's own rules for programs |
+| [`websites.py`](src/filed_in_time/websites.py) | Judges whether that gives a contact worth checking |
 | [`claude.py`](src/filed_in_time/claude.py) | One bounded Claude call with a fixed answer format, and its cost |
 | [`research.py`](src/filed_in_time/research.py) | Asks Claude for a group's current contact, with web search and page views |
 | [`survey.py`](src/filed_in_time/survey.py), [`pages.py`](src/filed_in_time/pages.py) | Runs the research within a budget, and checks every quote against its page |

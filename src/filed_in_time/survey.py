@@ -126,7 +126,10 @@ def can_be_written_to(answer: dict[str, Any]) -> bool:
 
 def totals_to_markdown(store: Store) -> str:
     """What the research found, with no group named."""
-    findings = [f for f in store.findings() if f.source is Source.CLAUDE]
+    everything = store.findings()
+    findings = [f for f in everything if f.source is Source.CLAUDE]
+    in_sample = {target.ein for target in store.sample()}
+    free = sum(f.source is Source.WEBSITE and f.target.ein in in_sample for f in everything)
     costs = store.costs()
     everyone = len(findings)
     usable = [f for f in findings if is_usable(f.answer)]
@@ -146,6 +149,7 @@ def totals_to_markdown(store: Store) -> str:
         "",
         "No group is named here, on purpose.",
         "",
+        *_not_asked(free),
         "| Result | Groups | Share |",
         "| --- | ---: | ---: |",
         line("**A usable contact**", len(usable)),
@@ -176,6 +180,16 @@ def totals_to_markdown(store: Store) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def _not_asked(free: int) -> list[str]:
+    if not free:
+        return []
+    return [
+        f"Claude wasn't asked about {free} of the groups that were drawn, because their own "
+        "website had already given a contact.",
+        "",
+    ]
 
 
 def _why_not(finding: Finding) -> str:

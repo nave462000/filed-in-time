@@ -86,6 +86,18 @@ def test_does_not_pay_twice_for_the_same_group(store: Store) -> None:
     assert len(claude.requests) == 1
 
 
+def test_does_not_pay_for_a_contact_that_the_groups_website_gave_for_free(store: Store) -> None:
+    store.save_site(TARGETS[0], 1, "a contact to check", ANSWER, {"claims": [], "contact": ""})
+    other = TARGET._replace(ein="000000099")
+    store.save_site(other, 2, "a contact to check", ANSWER, {"claims": [], "contact": ""})
+    claude = FakeClaude(final(NOT_FOUND))
+    run(store, claude, count=2)
+    assert len(claude.requests) == 1
+    totals = survey.totals_to_markdown(store)
+    assert "# Contact research on 1 random groups" in totals
+    assert "asked about 1 of the groups that were drawn" in totals, "the other wasn't drawn"
+
+
 def test_a_call_without_an_answer_is_paid_for_and_tried_again_next_time(store: Store) -> None:
     run(store, FakeClaude(message("refusal", "")), count=1)
     assert store.spent() == pytest.approx(0.03)

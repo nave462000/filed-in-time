@@ -6,7 +6,7 @@ import datetime as dt
 import html
 import textwrap
 import urllib.parse
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 
 from filed_in_time import answers, messages, survey
 from filed_in_time.messages import Sender
@@ -26,7 +26,13 @@ from filed_in_time.store import (
 NOBODY = "nobody"
 """What the form says when an email isn't about anyone we wrote to."""
 
-REJECT_REASONS = ("Wrong group", "Wrong contact", "Closed or not active", "Something else")
+REJECT_REASONS = (
+    "Wrong group",
+    "Wrong contact",
+    "Closed or not active",
+    "Accused of wrongdoing",
+    "Something else",
+)
 
 
 class Html(str):
@@ -656,25 +662,29 @@ words</label></fieldset>
 # Research results, for checking by hand
 
 
-def next_to_check(findings: Sequence[Finding], after: str = "") -> Finding | None:
+def next_to_check(
+    findings: Sequence[Finding], left_out: Container[str], after: str = ""
+) -> Finding | None:
     """The next result with a contact that nobody has checked, starting over at the end."""
     eins = [finding.target.ein for finding in findings]
     start = eins.index(after) + 1 if after in eins else 0
     waiting = (
         finding
         for finding in (*findings[start:], *findings[:start])
-        if finding.hand_check is None and survey.is_usable(finding.answer)
+        if finding.hand_check is None
+        and survey.is_usable(finding.answer)
+        and finding.organization_key not in left_out
     )
     return next(waiting, None)
 
 
-def finding_list(findings: Sequence[Finding], needed: int) -> Html:
+def finding_list(findings: Sequence[Finding], left_out: Container[str], needed: int) -> Html:
     checked = sum(finding.hand_check is not None for finding in findings)
     if not findings:
         return Html(
             "<h1>Research</h1><p>No results yet. docs/research.md explains how to run it.</p>"
         )
-    following = next_to_check(findings)
+    following = next_to_check(findings, left_out)
     rows = join(
         fill(
             """<tr><td><a href="/research/{ein}">{name}</a></td><td>{town}</td><td>{result}</td>
@@ -683,7 +693,9 @@ def finding_list(findings: Sequence[Finding], needed: int) -> Html:
             name=messages.tidy_name(finding.target.name),
             town=finding.target.city.title(),
             result=_result(finding),
-            checked=_pill("Checked", "good") if finding.hand_check else Html(""),
+            checked=_pill("Left out", "warn")
+            if finding.organization_key in left_out
+            else _hand_check(finding),
         )
         for finding in findings
     )
@@ -697,7 +709,7 @@ The groups are in a random order, so the first 30 are a fair sample.</p>
 </tr></thead><tbody>{rows}</tbody></table></div>""",
         checked=checked,
         total=len(findings),
-        good=sum(finding.holds_up for finding in findings),
+        good=sum(f.holds_up and f.organization_key not in left_out for f in findings),
         plan=f"{messages.PROJECT_URL}/blob/main/docs/test-plan.md",
         needed=needed,
         button=fill(
@@ -710,6 +722,12 @@ The groups are in a random order, so the first 30 are a fair sample.</p>
     )
 
 
+def _hand_check(finding: Finding) -> Html:
+    if finding.hand_check is None:
+        return Html("")
+    return _pill("Left out", "warn") if finding.hand_check.left_out else _pill("Checked", "good")
+
+
 def _result(finding: Finding) -> Html:
     contact = finding.answer["contact"]
     if not contact:
@@ -718,18 +736,23 @@ def _result(finding: Finding) -> Html:
     return _pill(f"{contact['kind'].capitalize()}, {contact['confidence']} confidence", kind)
 
 
-def finding_detail(finding: Finding, token: str) -> Html:
+def finding_detail(finding: Finding, left_out: str, shared: Sequence[str], token: str) -> Html:
+    """One result. `left_out` says why nobody may write to the group, if nobody may, and `shared`
+    which other groups have the same contact."""
     target, answer = finding.target, finding.answer
     contact = answer["contact"]
     reached = (
         fill(
             '<p><span class="address">{value}</span><br>{kind}, reaches {reaches}. '
-            "{confidence} confidence. {check}</p>",
+            "{confidence} confidence. {check}</p>{others}",
             value=contact["value"],
             kind=contact["kind"].capitalize(),
             reaches=contact["reaches"],
             confidence=contact["confidence"].capitalize(),
             check=_page_check(finding.page_checks["contact"] or ""),
+            others=fill("<p>Also the contact for {names}.</p>", names=", ".join(shared))
+            if shared
+            else Html(""),
         )
         if contact
         else Html("<p>No contact found.</p>")
@@ -737,6 +760,7 @@ def finding_detail(finding: Finding, token: str) -> Html:
     return fill(
         """<p><a href="/research">All results</a></p>
 <h1>{name}</h1>
+{warning}
 <div class="columns">
 <section aria-label="Result">
 <dl><dt>On file</dt><dd>{town}, {state}. EIN {ein}</dd>
@@ -746,6 +770,13 @@ def finding_detail(finding: Finding, token: str) -> Html:
 <section aria-label="Evidence"><h2>Evidence</h2>{evidence}</section>
 </div>""",
         name=messages.tidy_name(target.name),
+        warning=fill(
+            '<p class="notice">This group is left out, because {why}. It won\'t hear from us, '
+            "whatever you answer here.</p>",
+            why=left_out,
+        )
+        if left_out
+        else Html(""),
         town=target.city.title(),
         state=target.state,
         ein=f"{target.ein[:2]}-{target.ein[2:]}",
@@ -756,6 +787,15 @@ def finding_detail(finding: Finding, token: str) -> Html:
         form=_check_form(finding, token),
         evidence=_evidence(finding.evidence()),
     )
+
+
+def _search_for_trouble(finding: Finding) -> str:
+    """A web search for news that this group, or someone who runs it, is accused of something."""
+    target = finding.target
+    name = finding.answer["name"] or messages.tidy_name(target.name)
+    words = "(lawsuit OR charged OR fraud OR investigation)"
+    query = f'"{name}" {target.city.title()} {target.state} {words}'
+    return f"https://duckduckgo.com/?{urllib.parse.urlencode({'q': query})}"
 
 
 def _check_form(finding: Finding, token: str) -> Html:
@@ -779,12 +819,19 @@ def _check_form(finding: Finding, token: str) -> Html:
 <h2>Your check</h2><p>Open each source and read it yourself.</p>
 <fieldset><legend>Do the sources show this same group?</legend>{same}</fieldset>
 <fieldset><legend>Would this contact reach someone who runs it today?</legend>{usable}</fieldset>
+<fieldset><legend>Is there a reason not to write to them?</legend>
+<p><a href="{search}" target="_blank" rel="noopener noreferrer">Search the web for trouble</a>, such
+as charges or lawsuits.</p>
+<label class="choice"><input type="checkbox" name="left_out" value="yes"{left_out}> Leave this group
+out</label></fieldset>
 <label>Note, if you like <input name="note" value="{note}"></label>
 <button class="go">Save</button></form>""",
         ein=finding.target.ein,
         token=_token(token),
         same=choices("same_group", check.same_group if check else ""),
         usable=choices("usable", check.usable if check else ""),
+        search=_search_for_trouble(finding),
+        left_out=Html(" checked") if check and check.left_out else Html(""),
         note=check.note if check else "",
     )
 

@@ -12,11 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-from filed_in_time import backtest, irs, risk, sources
+from filed_in_time import backtest, irs, risk, screening, sources
 from filed_in_time.backtest import Outcome
 from filed_in_time.deadlines import Month, loss_deadline
 from filed_in_time.irs import Filing, Group, RowCount
 from filed_in_time.risk import Status
+from filed_in_time.screening import Reason
 
 BACKTEST_LAST_FILED = Month(2022, 12)
 """Groups that last filed for 2022 were heading for the May 15, 2026 deadline."""
@@ -53,6 +54,8 @@ class Report:
     statuses: Counter[Status] = field(default_factory=Counter)
     at_risk: Counter[dt.date] = field(default_factory=Counter)
     at_risk_in_state: Counter[dt.date] = field(default_factory=Counter)
+    left_out: Counter[Reason] = field(default_factory=Counter)
+    left_out_in_state: Counter[Reason] = field(default_factory=Counter)
     outcomes: defaultdict[str, Counter[Outcome]] = field(
         default_factory=lambda: defaultdict(Counter)
     )
@@ -120,6 +123,7 @@ def build(data_dir: Path, today: dt.date, state: str = "CA") -> Report:
             report.never_filed.now_in_state += group.state == state
 
     report.stand_in = len(stand_in)
+    screen = screening.load(data_dir)
     for ein, filing in soon.items():
         now = active.get(ein)
         status = risk.assess(filing, now)
@@ -129,6 +133,9 @@ def build(data_dir: Path, today: dt.date, state: str = "CA") -> Report:
             report.at_risk[due] += 1
             report.at_risk_in_state[due] += now.state == state
             report.stand_in_matches += ein in stand_in
+            if reason := screen.reason(ein, now.name, now.city, now.state):
+                report.left_out[reason] += 1
+                report.left_out_in_state[reason] += now.state == state
 
     for ein, then in cohort.items():
         result = backtest.outcome(
@@ -176,6 +183,8 @@ def to_markdown(report: Report) -> str:
         _files(report),
         "## Groups about to lose their status",
         *_at_risk(report),
+        "## Groups that hear nothing from us",
+        *_left_out(report),
         "## Back-test",
         *_backtest(report),
         "## What the rule can't see",
@@ -215,6 +224,24 @@ def _at_risk(report: Report) -> list[str]:
                     for due, n in sorted(report.at_risk.items())
                 ),
                 ("All", _n(report.at_risk.total()), _n(report.at_risk_in_state.total())),
+            ],
+        ),
+    ]
+
+
+def _left_out(report: Report) -> list[str]:
+    everyone, left_out = report.at_risk.total(), report.left_out.total()
+    return [
+        f"{_part(left_out, everyone)} of the groups at risk are left out, because a public "
+        "authority has acted against them. In California, missed paperwork alone can lead to that.",
+        _table(
+            ("Why", "Groups", f"In {report.state}"),
+            [
+                *(
+                    (_capitalized(reason), _n(n), _n(report.left_out_in_state[reason]))
+                    for reason, n in report.left_out.most_common()
+                ),
+                ("All", _n(left_out), _n(report.left_out_in_state.total())),
             ],
         ),
     ]

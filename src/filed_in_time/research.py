@@ -7,6 +7,7 @@ it can't write to anyone. Its answer is a lead for a person to check, with a sou
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import random
 from collections.abc import Iterable, Sequence
@@ -59,6 +60,10 @@ old details you already have, so they're no evidence of anything current.
 "Not found" is a good and common answer, because many of these groups have closed. Give a contact \
 only when a page ties it to this group. Writing to the wrong group, or to someone who left years \
 ago, does more harm than writing to no one.
+
+If a page says that the group, or someone who runs it, has been charged with something, sued by a \
+government or shut down, say so in the summary and give the page's address. Don't spend a search \
+on it.
 
 You have a few searches and page views. Stop as soon as you have a solid answer, or once two or \
 three different searches have turned up nothing about this group.
@@ -219,6 +224,12 @@ def find_targets(
                 )
             )
     return targets
+
+
+def place(target: Target, seed: int) -> int:
+    """Where a group comes in a random order that stays the same as other groups come and go."""
+    digest = hashlib.sha256(f"{seed}:{target.ein}".encode()).digest()
+    return int.from_bytes(digest[:7])
 
 
 def draw(targets: Iterable[Target], size: int, seed: int) -> list[Target]:

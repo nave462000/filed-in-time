@@ -29,6 +29,16 @@ Those at risk, by deadline:
 | 2027-05-17 | 2 | 1 |
 | All | 3 | 2 |
 
+## Groups that hear nothing from us
+
+2 (67%) of the groups at risk are left out, because a public authority has acted against them. In California, missed paperwork alone can lead to that.
+
+| Why | Groups | In CA |
+| --- | ---: | ---: |
+| California's Attorney General has suspended or revoked its registration | 1 | 1 |
+| California's Attorney General has ordered it to stop | 1 | 0 |
+| All | 2 | 1 |
+
 ## Back-test
 
 5 small groups on the archived list were heading for the May 15, 2026 deadline. What today's files say about them:

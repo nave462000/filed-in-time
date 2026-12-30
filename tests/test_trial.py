@@ -99,7 +99,7 @@ def test_leaves_out_groups_that_filed_were_written_to_or_said_stop(store: Store)
     ask_to_stop(store, "group:000000003")
     bounce_back(store, "", "c4@x.example")
     assert [finding.target.ein for finding in trial.eligible(store)] == ["000000005"]
-    (draft,) = outreach.draft_groups(store.findings()[4:], PAT, store.standings())
+    (draft,) = outreach.draft_groups(store.findings()[4:], PAT, store.standings(), ())
     store.start_send(draft, "<1@x>")
     assert trial.eligible(store) == []
     add(store, 6, address="C5@x.example")
@@ -115,6 +115,13 @@ def test_leaves_out_groups_that_filed_were_written_to_or_said_stop(store: Store)
     answer = DRAFT._replace(key="answer:parent:0042:1", address="c9@x.example")
     store.save([answer])
     assert trial.eligible(store) == [], "or whom we're about to answer"
+
+
+def test_leaves_out_groups_that_nobody_should_write_to(store: Store) -> None:
+    add(store, 1, 2, 3)
+    store.save_screening({"group:000000001": "of an order to stop", "group:000000003": ""}, JANUARY)
+    store.save_hand_check("000000002", GOOD._replace(left_out=True))
+    assert [finding.target.ein for finding in trial.eligible(store)] == ["000000003"]
 
 
 def test_leaves_out_parent_organizations(store: Store) -> None:
@@ -192,8 +199,9 @@ def ready(store: Store, half: Half) -> Draft:
     store.save_draw(
         [Drawn("000000001", half, DECEMBER_2023), Drawn("000000002", Half.APRIL, DECEMBER_2023)]
     )
-    (draft,) = outreach.draft_groups(store.findings()[:1], PAT, store.standings())
+    (draft,) = outreach.draft_groups(store.findings()[:1], PAT, store.standings(), ())
     store.save([draft])
+    store.save_screening({draft.key: ""}, JANUARY)
     store.approve(draft.key, draft.fingerprint)
     return draft
 
@@ -204,7 +212,7 @@ def why(store: Store, draft: Draft, today: dt.date) -> str:
 
 def test_nobody_hears_before_the_split(store: Store) -> None:
     add(store, 1)
-    (draft,) = outreach.draft_groups(store.findings(), PAT, store.standings())
+    (draft,) = outreach.draft_groups(store.findings(), PAT, store.standings(), ())
     assert "until they've been split" in why(store, draft, APRIL)
 
 
@@ -237,7 +245,7 @@ def test_nobody_in_the_april_half_hears_early_about_another_group(store: Store) 
     april = next(group for group in store.drawn() if group.half is Half.APRIL)
     add(store, 900, address=april.address.upper(), due=dt.date(2027, 6, 15))
     other = next(finding for finding in store.findings() if finding.target.ein == "000000900")
-    (draft,) = outreach.draft_groups([other], PAT, store.standings())
+    (draft,) = outreach.draft_groups([other], PAT, store.standings(), ())
     assert "hears from us on April 14, 2027" in why(store, draft, FEBRUARY)
 
 
@@ -257,7 +265,7 @@ def test_nobody_in_the_april_half_hears_early_about_a_parent_organization(store:
 def test_a_group_outside_the_test_can_hear_once_the_split_is_made(store: Store) -> None:
     ready(store, Half.APRIL)
     add(store, 9)
-    (other,) = outreach.draft_groups(store.findings()[2:], PAT, store.standings())
+    (other,) = outreach.draft_groups(store.findings()[2:], PAT, store.standings(), ())
     assert why(store, other, FEBRUARY) == ""
 
 

@@ -34,8 +34,10 @@ The last row is the group to help first. Of those 4,090:
 - 2,731 file the e-Postcard, and 973 file Form 990 or 990-EZ
 - 927 gave a website on their last e-Postcard
 
-Separately, 800 groups are on California's list and also on course to lose their federal status in
-the next 12 months. Each of those needs one message about both problems, not two.
+Separately, 800 of the tax IDs on California's list belong to groups on course to lose their federal
+status in the next 12 months. Of those, 313 are suspended, revoked or ordered to stop, and they
+[hear nothing from us](../screening.md). Each of the others needs one message about both problems,
+not two.
 
 ## The data
 
