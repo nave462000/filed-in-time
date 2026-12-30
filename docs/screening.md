@@ -13,7 +13,7 @@ contact those or help them. So nobody hears from us before all of this has happe
 
 ## The lists
 
-Of the 34,328 groups at risk in the next 12 months, 517 are left out
+Of the 34,328 groups at risk in the next 12 months, 981 are left out
 ([the totals](../results/2026-12-29.md#groups-that-hear-nothing-from-us)):
 
 | List | Who is left out | Matched by | Groups |
@@ -23,6 +23,7 @@ Of the 34,328 groups at risk in the next 12 months, 517 are left out
 | [Federal exclusions](https://sam.gov/content/exclusions), and [the health department's own](https://oig.hhs.gov/exclusions/) | Organizations that any federal agency has suspended or barred, for fraud or otherwise, also while a case is pending | Name | 7 |
 | [California's Attorney General](https://oag.ca.gov/charities/reports) | Charities whose registration is suspended or revoked | EIN* | 322 |
 | | Charities ordered to stop | EIN* | 6 |
+| | "Delinquent" charities, which may not operate until their yearly paperwork is complete | EIN* | 464 |
 | [California's Franchise Tax Board](https://www.ftb.ca.gov/file/business/types/charities-nonprofits/revoked-entity-list.html) | Groups whose state tax exemption was revoked | Name and town | 179 |
 | The owner's own list | Anyone the owner puts in `data/leave-out.txt` | EIN | 34 more |
 
@@ -32,15 +33,17 @@ A group on several lists is counted once. The two terrorism lists are short and 
 they're [part of the code](../src/filed_in_time/terrorism_lists.txt). The others are downloaded.
 
 **In doubt, a group is left out.** The federal lists go by name, wherever the group is. So most of the
-ten groups they leave out are probably only namesakes. And in California, missed paperwork alone can
-lead to a suspended or revoked registration. That's the price of being careful. It's also why who is
-left out, and why, stays in the private database: a match isn't an accusation.
+ten groups they leave out are probably only namesakes. That's the price of being careful. It's also
+why who is left out, and why, stays in the private database: a match isn't an accusation.
 
 **Only official lists count.** Nothing in the code judges a group by its religion, its cause, or the
 country or language in its name.
 
-**"Delinquent" doesn't leave a group out.** In California that status only means a yearly form is
-missing, and those are just the groups this project is for.
+**In California, late paperwork is enough.** Many "delinquent" charities have probably done nothing
+worse than miss a form, like the groups this project is for. But they may not operate or raise money
+there until it's in, and the owner would rather not write to anyone an authority has barred. That
+leaves out 425 of the 3,873 groups at risk in California. Missed paperwork alone can also get a
+registration suspended or revoked.
 
 ## When they're checked
 

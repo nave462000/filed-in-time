@@ -848,9 +848,9 @@ def test_a_message_that_names_a_barred_chapter_has_to_be_written_again(tmp_path:
         assert why(store, draft) == ""
         write_lists(tmp_path, barred={2: "Revoked"}, published="2027-01-04")
         sending.refresh_standings(tmp_path, store)
-        assert "1 of its 2 groups are left out now, because an authority" in why(store, draft)
+        assert "Left out by now: 1 of its 2 groups." in why(store, draft)
         reminder = draft._replace(key=draft.key + REMINDER)
-        assert "1 of its 2 groups are left out now" in why(store, reminder)
+        assert "Left out by now: 1 of its 2 groups." in why(store, reminder)
 
 
 def test_the_owners_own_list_counts_as_soon_as_it_changes(tmp_path: Path) -> None:

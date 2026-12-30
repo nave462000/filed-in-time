@@ -1,6 +1,6 @@
-# Milestone 8: money states are holding for nonprofits
+# Milestone 7: money states are holding for nonprofits
 
-**Status:** idea, tested on one state. It comes after the [California list](california-list.md).
+**Status:** idea, tested on one state.
 
 ## The problem
 
@@ -56,7 +56,8 @@ match a nonprofit as it goes, and never save or log one.
 2. **Check 50 matches by hand.** Go on only if at least 45 are right.
 3. **Start with $1,000 or more.** For smaller sums, the paperwork may not be worth a volunteer's
    time.
-4. **Reach them** with the same research, review and sending steps as everything else.
+4. **Reach them** with the same research, review and sending steps as everything else, and without
+   [those we don't write to](../screening.md).
 5. **Measure** by watching for claimed records to leave the state's file. California's weekly file
    makes that much quicker than Oklahoma's yearly one.
 
@@ -73,5 +74,5 @@ match a nonprofit as it goes, and never save or log one.
 
 ## Why it belongs here
 
-The same nonprofit can be on all three lists. One project means one message covering everything,
+The same nonprofit can be on both lists. One project means one message covering everything,
 one opt-out, and one record of who has already been contacted.

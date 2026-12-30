@@ -76,14 +76,12 @@ status in 2023, 19% have had it restored.
 |---|---|---|
 | 1. Find | Downloads the IRS files, applies the rule and checks it against last year | Done |
 | 2. Parents | Ranks parent organizations by the chapters they're likely to lose, and drafts an email to each | Done |
-| 3. Research | Looks for a current public contact for each group, with a source for every claim | [601 contacts](results/2026-12-29-websites.md) from the groups' own websites. The deeper search with Claude is built, not yet run |
+| 3. Research | Looks for a current public contact for each group, with a source for every claim | [601 contacts](results/2026-12-29-websites.md) from the groups' own websites, six of them [left out](docs/screening.md) since. The deeper search with Claude is built, not yet run |
 | 4. Review | Shows the owner each draft beside its evidence, to approve, edit or reject | Done |
 | 5. Send | Sends approved messages only, reads the replies and drafts answers | Built. How many went out, and what came back, will be in [the results](results) |
 | 6. Measure | Compares filing rates between groups told in February and groups told in April | Built, and [the plan](docs/test-plan.md) is fixed. Nothing measured yet |
 
-Planned after that: [charities California bars from
-fundraising](docs/milestones/california-list.md) and [money states are holding for
-nonprofits](docs/milestones/unclaimed-money.md).
+Planned after that: [money states are holding for nonprofits](docs/milestones/unclaimed-money.md).
 
 ## Try it
 
@@ -123,8 +121,9 @@ IRS updates its files every month.
 - **One message and at most one reminder.** Nothing more after a reply, an opt-out or a filing
   ([everything that's checked](docs/sending.md)).
 - **Some groups hear nothing from us.** Anyone the US government has sanctioned or barred is
-  [left out](docs/screening.md), and so are those California has suspended. A person also searches for
-  charges and lawsuits before anyone is written to. In doubt, a group is left out.
+  [left out](docs/screening.md). So is every charity that may not operate in California, even if only
+  its paperwork is late. A person also searches for charges and lawsuits before anyone is written to.
+  In doubt, a group is left out.
 - **No list of at-risk groups is published here.** It would mostly help scammers. This repository
   holds totals only.
 - **Officers' names and home addresses stay out.** The IRS files contain them, and the code never

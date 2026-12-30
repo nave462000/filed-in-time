@@ -26,11 +26,14 @@ from filed_in_time.irs import FormatError, Group
 
 
 class Reason(StrEnum):
+    """Why a group is left out, with the most serious reason first."""
+
     SANCTIONED = "the US government has sanctioned or restricted an organization with this name"
     EXCLUDED = "a federal agency has suspended or barred an organization with this name"
     ORDERED = "California's Attorney General has ordered it to stop"
     BARRED = "California's Attorney General has suspended or revoked its registration"
     REVOKED = "California has revoked its tax exemption"
+    DELINQUENT = "it may not operate in California until its yearly paperwork is complete"
     OWN_LIST = "it's on the owner's own list"
 
 
@@ -49,17 +52,18 @@ class Screen(NamedTuple):
     """The owner's own list, by EIN."""
 
     def reason(self, ein: str, name: str, city: str, state: str) -> Reason | None:
-        """Why a group is left out, if it is."""
+        """Why a group is left out, if it is. The most serious of several reasons counts."""
         plain, town = names.key(name), names.key(city, names.IN_TOWNS)
+        found = {self.barred.get(ein), self.barred.get((plain, town, state))}
         if plain in self.sanctioned or ein in self.sanctioned:
-            return Reason.SANCTIONED
+            found.add(Reason.SANCTIONED)
         if plain in self.excluded:
-            return Reason.EXCLUDED
-        if reason := self.barred.get(ein) or self.barred.get((plain, town, state)):
-            return reason
+            found.add(Reason.EXCLUDED)
         if state == "CA" and (plain, _cut_town(city)) in self.revoked:
-            return Reason.REVOKED
-        return Reason.OWN_LIST if ein in self.own else None
+            found.add(Reason.REVOKED)
+        if ein in self.own:
+            found.add(Reason.OWN_LIST)
+        return next((reason for reason in Reason if reason in found), None)
 
     def first_reason(self, groups: Iterable[Group]) -> Reason | None:
         """Why one of these is left out, if any is."""
@@ -118,9 +122,9 @@ def _own_list(path: Path) -> Iterator[str]:
 
 
 def _barred(path: Path) -> dict[str | tuple[str, str, str], Reason]:
-    """Those that may not operate in California, except the ones that are only "delinquent".
+    """Every charity that may not operate in California, and why.
 
-    That status means a yearly form is missing, which is just the kind of group we want to help.
+    Those that are neither suspended nor revoked are "delinquent": yearly paperwork is missing.
     """
     found: dict[str | tuple[str, str, str], Reason] = {}
     columns = ("FEIN", "Entity Status", "Registration Status", "Entity Name", "City", "State")
@@ -130,9 +134,13 @@ def _barred(path: Path) -> dict[str | tuple[str, str, str], Reason]:
             continue
         who = ein.zfill(9) if ein.strip("0") else (plain, names.key(city, names.IN_TOWNS), state)
         if entity == "Cease and Desist Order":
-            found[who] = Reason.ORDERED
+            reason = Reason.ORDERED
         elif registration in ("Suspended", "Revoked"):
-            found.setdefault(who, Reason.BARRED)
+            reason = Reason.BARRED
+        else:
+            reason = Reason.DELINQUENT
+        # There's an entry for each registration a group ever had. The most serious one counts.
+        found[who] = min(reason, found.get(who, reason), key=list(Reason).index)
     return found
 
 
