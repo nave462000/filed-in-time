@@ -186,8 +186,10 @@ class Target(NamedTuple):
         return cls(**values)
 
 
-def find_targets(data_dir: Path, today: dt.date, due: dt.date, state: str) -> list[Target]:
-    """Every group in a state that will lose its status on one deadline unless it files."""
+def find_targets(
+    data_dir: Path, today: dt.date, due: dt.date, state: str | None = None
+) -> list[Target]:
+    """Every group, or every one in a state, that will lose its status on one deadline."""
     epostcards = sources.latest(sources.EPOSTCARDS, data_dir)
     filings = {
         filing.ein: filing
@@ -199,7 +201,7 @@ def find_targets(data_dir: Path, today: dt.date, due: dt.date, state: str) -> li
     targets = []
     for group in irs.read_groups(file.path for file in active):
         filing = filings.get(group.ein)
-        if filing and group.state == state and risk.assess(filing, group) is Status.AT_RISK:
+        if filing and state in (None, group.state) and risk.assess(filing, group) is Status.AT_RISK:
             targets.append(
                 Target(
                     ein=group.ein,

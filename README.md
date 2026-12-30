@@ -76,7 +76,7 @@ status in 2023, 19% have had it restored.
 |---|---|---|
 | 1. Find | Downloads the IRS files, applies the rule and checks it against last year | Done |
 | 2. Parents | Ranks parent organizations by the chapters they're likely to lose, and drafts an email to each | Done |
-| 3. Research | Looks for a current public contact for each group, with a source for every claim | Built, not yet run |
+| 3. Research | Looks for a current public contact for each group, with a source for every claim | [596 contacts](results/2026-12-29-websites.md) from the groups' own websites. The deeper search with Claude is built, not yet run |
 | 4. Review | Shows the owner each draft beside its evidence, to approve, edit or reject | Done |
 | 5. Send | Sends approved messages only, reads the replies and drafts answers | Built. How many went out, and what came back, will be in [the results](results) |
 | 6. Measure | Compares filing rates between groups told in February and groups told in April | Built, and [the plan](docs/test-plan.md) is fixed. Nothing measured yet |
@@ -105,8 +105,8 @@ filed-in-time fetch
 filed-in-time report
 ```
 
-[Looking for contacts](docs/research.md) also needs a Claude API account, and
-[sending](docs/sending.md) needs a mailbox.
+[Looking for contacts](docs/research.md) on the groups' own websites is free. The deeper search
+needs a Claude API account, and [sending](docs/sending.md) needs a mailbox.
 
 The report takes under a minute. Your totals will differ a little from the ones above, because the
 IRS updates its files every month.
@@ -150,6 +150,7 @@ repository is public.
 | [`parents.py`](src/filed_in_time/parents.py) | The ranking of parent organizations |
 | [`outreach.py`](src/filed_in_time/outreach.py) | Turns research into drafts |
 | [`messages.py`](src/filed_in_time/messages.py) | The fixed wording, and the checks every message has to pass |
+| [`visit.py`](src/filed_in_time/visit.py), [`websites.py`](src/filed_in_time/websites.py) | Reads a group's own website politely, and judges whether it gives a contact worth checking |
 | [`claude.py`](src/filed_in_time/claude.py) | One bounded Claude call with a fixed answer format, and its cost |
 | [`research.py`](src/filed_in_time/research.py) | Asks Claude for a group's current contact, with web search and page views |
 | [`survey.py`](src/filed_in_time/survey.py), [`pages.py`](src/filed_in_time/pages.py) | Runs the research within a budget, and checks every quote against its page |

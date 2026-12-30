@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from fake_claude import ANSWER, FakeClaude, final, message
-from made_up import MAY, TODAY, chapter, group, write_irs_files
+from made_up import DECEMBER_2023, MAY, TODAY, chapter, group, write_irs_files
 
 from filed_in_time import claude, research
 from filed_in_time.deadlines import Month
@@ -45,6 +45,13 @@ def test_finds_every_group_in_the_state_with_that_deadline(tmp_path: Path) -> No
     assert [target.is_chapter for target in targets] == [False, True]
     assert [target.second_name for target in targets] == ["", "CHAPTER TWO"], "no member's name"
     assert {target.due for target in targets} == {MAY}
+
+
+def test_finds_them_in_every_state_unless_told_otherwise(tmp_path: Path) -> None:
+    now = [group(1), group(2, state="NV")]
+    write_irs_files(tmp_path, now=now, last_filed={1: DECEMBER_2023, 2: DECEMBER_2023})
+    assert len(research.find_targets(tmp_path, TODAY, MAY)) == 2
+    assert len(research.find_targets(tmp_path, TODAY, MAY, "NV")) == 1
 
 
 def test_a_draw_can_be_repeated() -> None:

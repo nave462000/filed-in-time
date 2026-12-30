@@ -28,6 +28,7 @@ from filed_in_time import (
     sources,
     survey,
     trial,
+    websites,
 )
 from filed_in_time.deadlines import loss_deadline
 from filed_in_time.store import Draft, Store, StoreError, open_store
@@ -90,6 +91,22 @@ def _parser() -> argparse.ArgumentParser:
     output.add_argument("--totals", action="store_true", help="name no one, so it can be published")
     _add_drafting(output, ranking, "write an email to each parent in data/parents.toml")
     ranking.set_defaults(run=_parents)
+
+    free = commands.add_parser(
+        "websites", help="look for a contact on the groups' own websites. No model, and no cost"
+    )
+    _add_date(free, "--today", _today(), "count from this day")
+    _add_date(
+        free,
+        "--due",
+        loss_deadline(report.BACKTEST_LAST_FILED.plus(12)).due,
+        "read the sites of groups with this deadline",
+    )
+    free.add_argument("--state", help="only groups in this state (default: all of them)")
+    free.add_argument("--limit", type=int, help="read only this many more for now")
+    free.add_argument("--seed", type=int, default=2027, help="for the order (default: 2027)")
+    free.add_argument("--totals", action="store_true", help="only print totals. Names no one")
+    free.set_defaults(run=_websites)
 
     study = commands.add_parser(
         "research", help="look for a current contact for a random sample of groups, using Claude"
@@ -264,15 +281,40 @@ def _claude() -> Iterator[Anthropic]:
         sys.exit(f"filed-in-time: Claude API: {error}")
 
 
+def _websites(args: argparse.Namespace) -> None:
+    with open_store(args.data_dir) as store:
+        if not args.totals:
+            targets = research.find_targets(args.data_dir, args.today, args.due, args.state)
+            single = [target for target in targets if not target.is_chapter]
+            readable = websites.worth_reading(single)
+            print(f"{len(readable):,} of {len(single):,} single groups gave a site of their own.")
+            # The random sample is left to Claude. Otherwise it would no longer be a fair one.
+            known = store.sites().keys() | {target.ein for target in store.sample()}
+            in_order = research.draw(readable, len(readable), args.seed)
+            waiting = [target for target in in_order if target.ein not in known][: args.limit]
+            if waiting:
+                print(f"Reading {len(waiting):,}. You can stop with Ctrl-C and go on later.")
+            try:
+                websites.run(store, waiting, args.today)
+            except KeyboardInterrupt:
+                print("\nStopped. Run the same command again to go on.")
+            print("Check the contacts on the Research tab: filed-in-time review\n")
+        print(websites.totals_to_markdown(store), end="")
+
+
 def _research(args: argparse.Namespace) -> None:
     if args.draft or args.remind:
         with open_store(args.data_dir) as store:
             sending.refresh_standings(args.data_dir, store)
             first_sent = sending.due_a_reminder(store, args.today) if args.remind else None
-            drafts = outreach.draft_groups(
-                store.findings(), _sender(args), store.standings(), first_sent
-            )
+            findings = store.findings()
+            drafts = outreach.draft_groups(findings, _sender(args), store.standings(), first_sent)
         _save(args, drafts)
+        waiting = [f for f in findings if not f.hand_check and survey.is_usable(f.answer)]
+        if waiting:
+            print(
+                f"{len(waiting)} contacts have no draft until you check them on the Research tab."
+            )
         return
     with open_store(args.data_dir) as store:
         if args.totals:
@@ -281,7 +323,9 @@ def _research(args: argparse.Namespace) -> None:
         drawn = {target.ein for target in store.sample()}
         if len(drawn) < args.sample:
             targets = research.find_targets(args.data_dir, args.today, args.due, args.state)
-            others = [target for target in targets if target.ein not in drawn]
+            # Nobody has to pay for a contact that a group's own website gives for free.
+            known = drawn | {finding.target.ein for finding in store.findings()}
+            others = [target for target in targets if target.ein not in known]
             more = research.draw(others, args.sample - len(drawn), args.seed)
             store.save_sample(more)
             print(f"Drew {len(more)} of {len(others):,} groups, with seed {args.seed}.")

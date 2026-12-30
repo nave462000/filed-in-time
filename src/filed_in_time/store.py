@@ -211,6 +211,40 @@ CREATE TRIGGER the_result_never_changes BEFORE UPDATE ON results
 CREATE TRIGGER the_result_is_never_deleted BEFORE DELETE ON results
     BEGIN SELECT RAISE(ABORT, 'the result is recorded once'); END;
 """,
+    """
+-- A finding no longer has to be about a group in the random sample. It can come from the group's
+-- own website, too.
+CREATE TABLE every_finding (
+    ein         TEXT PRIMARY KEY,
+    source      TEXT NOT NULL CHECK (source IN ('Claude', 'website')),
+    position    INTEGER NOT NULL,       -- each source takes groups in a random order. This is it
+    target      TEXT NOT NULL,          -- JSON, from the IRS files
+    answer      TEXT NOT NULL,          -- JSON, in research.ANSWER_FORMAT
+    page_checks TEXT NOT NULL,          -- JSON, one result for each claim, in order
+    found_at    TEXT NOT NULL
+) STRICT;
+INSERT INTO every_finding
+    SELECT ein, 'Claude', position, target, answer, page_checks, found_at
+    FROM findings JOIN sample USING (ein);
+CREATE TABLE every_hand_check (
+    ein        TEXT PRIMARY KEY REFERENCES every_finding (ein) ON DELETE CASCADE,
+    same_group TEXT NOT NULL CHECK (same_group IN ('yes', 'no', 'unsure')),
+    usable     TEXT NOT NULL CHECK (usable IN ('yes', 'no', 'unsure')),
+    note       TEXT NOT NULL,
+    checked_on TEXT NOT NULL
+) STRICT;
+INSERT INTO every_hand_check SELECT * FROM hand_checks;
+DROP TABLE hand_checks;
+DROP TABLE findings;
+ALTER TABLE every_finding RENAME TO findings;
+ALTER TABLE every_hand_check RENAME TO hand_checks;
+
+CREATE TABLE sites (                    -- every website that was read, whatever came of it
+    ein     TEXT PRIMARY KEY,
+    outcome TEXT NOT NULL,
+    read_at TEXT NOT NULL
+) STRICT;
+""",
 )
 """The database layout, one step for each version. Opening an older file adds what it's missing."""
 
@@ -418,6 +452,13 @@ class HandCheck(NamedTuple):
     checked_on: dt.date
 
 
+class Source(StrEnum):
+    """Where a finding comes from."""
+
+    CLAUDE = "Claude"
+    WEBSITE = "website"
+
+
 class Finding(NamedTuple):
     """What the research says about one group. A lead, until a person has checked it."""
 
@@ -426,6 +467,13 @@ class Finding(NamedTuple):
     page_checks: dict[str, Any]
     hand_check: HandCheck | None
     found_on: dt.date
+    source: Source = Source.CLAUDE
+
+    @property
+    def holds_up(self) -> bool:
+        """Whether a person has read the sources and found the group and its contact right."""
+        check = self.hand_check
+        return check is not None and (check.same_group, check.usable) == ("yes", "yes")
 
     def evidence(self) -> list[Evidence]:
         """Every claim with its source, and what plain code found when it opened the page."""
@@ -1016,11 +1064,51 @@ class Store:
     def save_finding(
         self, target: Target, answer: dict[str, Any], page_checks: dict[str, Any]
     ) -> None:
+        """Keep Claude's answer about a group in the sample."""
         self._connection.execute(
-            "INSERT OR REPLACE INTO findings (ein, answer, page_checks, found_at) "
-            "VALUES (?, ?, ?, ?)",
-            (target.ein, json.dumps(answer), json.dumps(page_checks), _now()),
+            "INSERT OR REPLACE INTO findings "
+            "(ein, source, position, target, answer, page_checks, found_at) "
+            "SELECT ein, ?, position, target, ?, ?, ? FROM sample WHERE ein = ?",
+            (Source.CLAUDE, json.dumps(answer), json.dumps(page_checks), _now(), target.ein),
         )
+
+    def save_site(
+        self,
+        target: Target,
+        position: int,
+        outcome: str,
+        answer: dict[str, Any] | None = None,
+        page_checks: dict[str, Any] | None = None,
+    ) -> None:
+        """Note that a group's website was read. With an answer, there's a contact to check.
+
+        Nothing that's already known about the group is replaced.
+        """
+        with self._together():
+            self._connection.execute(
+                "INSERT OR IGNORE INTO sites (ein, outcome, read_at) VALUES (?, ?, ?)",
+                (target.ein, outcome, _now()),
+            )
+            if answer:
+                self._connection.execute(
+                    "INSERT OR IGNORE INTO findings "
+                    "(ein, source, position, target, answer, page_checks, found_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        target.ein,
+                        Source.WEBSITE,
+                        position,
+                        target.to_json(),
+                        json.dumps(answer),
+                        json.dumps(page_checks),
+                        _now(),
+                    ),
+                )
+
+    def sites(self) -> dict[str, str]:
+        """How each website that was read turned out, by EIN."""
+        rows = self._connection.execute("SELECT ein, outcome FROM sites")
+        return {row["ein"]: row["outcome"] for row in rows}
 
     def save_hand_check(self, ein: str, check: HandCheck) -> None:
         self._connection.execute(
@@ -1029,11 +1117,15 @@ class Store:
             (ein, check.same_group, check.usable, check.note, check.checked_on.isoformat()),
         )
 
+    def holds_up(self, ein: str) -> bool:
+        """The same as `Finding.holds_up`, for one group."""
+        query = "SELECT 1 FROM hand_checks WHERE ein = ? AND same_group = 'yes' AND usable = 'yes'"
+        return any(self._connection.execute(query, (ein,)))
+
     def findings(self) -> list[Finding]:
-        """In the order the groups were drawn, so the first 30 are a random 30."""
+        """In the order the groups were drawn, so the first 30 from each source are a random 30."""
         rows = self._connection.execute(
-            "SELECT * FROM findings JOIN sample USING (ein) LEFT JOIN hand_checks USING (ein) "
-            "ORDER BY position"
+            "SELECT * FROM findings LEFT JOIN hand_checks USING (ein) ORDER BY source, position"
         )
         return [
             Finding(
@@ -1049,6 +1141,7 @@ class Store:
                 if row["same_group"]
                 else None,
                 found_on=dt.datetime.fromisoformat(row["found_at"]).date(),
+                source=Source(row["source"]),
             )
             for row in rows
         ]

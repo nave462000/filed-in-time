@@ -13,7 +13,7 @@ from filed_in_time import claude, pages, research
 from filed_in_time.claude import Reply
 from filed_in_time.pages import PageCheck
 from filed_in_time.research import Target
-from filed_in_time.store import Finding, Store
+from filed_in_time.store import Finding, Source, Store
 
 if TYPE_CHECKING:
     from anthropic import Anthropic
@@ -126,7 +126,7 @@ def can_be_written_to(answer: dict[str, Any]) -> bool:
 
 def totals_to_markdown(store: Store) -> str:
     """What the research found, with no group named."""
-    findings = store.findings()
+    findings = [f for f in store.findings() if f.source is Source.CLAUDE]
     costs = store.costs()
     everyone = len(findings)
     usable = [f for f in findings if is_usable(f.answer)]
@@ -166,7 +166,7 @@ def totals_to_markdown(store: Store) -> str:
         _checked("Quotes", quotes),
         _checked("Usable contacts", values),
         "",
-        *_hand_checked(findings),
+        *hand_checked(findings),
         "## Cost",
         "",
         f"${sum(costs):.2f} for {everyone} groups: ${sum(costs) / max(1, everyone):.2f} each on "
@@ -193,7 +193,8 @@ def _checked(label: str, counts: Counter[str]) -> str:
     return f"| {label} | {' | '.join(map(str, cells))} |"
 
 
-def _hand_checked(findings: Sequence[Finding]) -> list[str]:
+def hand_checked(findings: Sequence[Finding]) -> list[str]:
+    """How the findings held up when a person read their sources. Blank if nobody has."""
     checked = [f for f in findings if f.hand_check]
     if not checked:
         return []

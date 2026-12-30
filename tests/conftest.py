@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 import pytest
 from mail_servers import ImapServer, SmtpServer
 
-from filed_in_time import sources
+from filed_in_time import pages, sources
 
 SENT_AT = "2027-01-05T17:00:00+00:00"
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -31,6 +31,12 @@ def california(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
     monkeypatch.undo()
     time.tzset()
+
+
+@pytest.fixture(autouse=True)
+def no_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every made-up website is somewhere on the internet, as far as the program can tell."""
+    monkeypatch.setattr(pages, "_numbers", lambda host: ["203.0.114.7"])
 
 
 @pytest.fixture(scope="session")
