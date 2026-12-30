@@ -166,6 +166,23 @@ def test_an_old_tab_cannot_approve_text_it_never_showed(browser: Browser, data: 
     assert approved(data) == []
 
 
+def test_an_old_tab_cannot_put_old_text_on_a_new_draft(browser: Browser, data: Path) -> None:
+    """The dates in it may have changed since."""
+    stale = browser.get(f"{PAGE}/edit").text
+    hidden = dict(re.findall(r'type="hidden" name="(\w+)" value="([^"]*)"', stale))
+    new = DRAFT._replace(message=DRAFT.message._replace(subject="With other dates"))
+    with open_store(data) as store:
+        store.save([new], replace=True)
+    old = {"address": DRAFT.address, "subject": DRAFT.message.subject, "body": "Old"}
+    reply = browser.post(f"{PAGE}/edit", hidden | old)
+    assert reply.status == 409
+    assert "changed since you opened it" in reply.text
+    with open_store(data) as store:
+        kept = store.draft(DRAFT.key)
+    assert kept
+    assert kept.message == new.message
+
+
 def test_a_draft_with_a_problem_has_no_approve_button(browser: Browser, data: Path) -> None:
     with open_store(data) as store:
         store.edit(DRAFT.key, DRAFT.address, DRAFT.message._replace(body="Hello."))

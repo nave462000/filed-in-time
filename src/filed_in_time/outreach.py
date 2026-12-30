@@ -112,7 +112,8 @@ def draft_parents(
                 due=min(chapter.due for chapter in parent.at_risk),
                 evidence=notes.evidence,
                 subjects=tuple(
-                    Subject(chapter.group.ein, chapter.last_filed) for chapter in parent.at_risk
+                    Subject(chapter.group.ein, chapter.last_filed, chapter.due)
+                    for chapter in parent.at_risk
                 ),
             )
         )
@@ -174,7 +175,7 @@ def draft_groups(
                 as_of=target.as_of,
                 due=target.due,
                 evidence=evidence,
-                subjects=(Subject(target.ein, target.last_filed),),
+                subjects=(Subject(target.ein, target.last_filed, target.due),),
             )
         )
     return drafts

@@ -64,14 +64,22 @@ def test_counts_by_the_tax_year_a_chapter_has_now(tmp_path: Path) -> None:
         chapter(2, last_return=december, tax_year_ends_in=6),  # Its old month says May 2027.
         chapter(3, last_return=december, tax_year_ends_in=12),
         chapter(4, last_return=Month(2023, 10), tax_year_ends_in=12),  # That was in May 2026.
+        chapter(5, last_return=Month(2023, 7), tax_year_ends_in=10),  # Its old month: December 15.
     ]
-    filed = {1: october, 2: december, 3: december, 4: Month(2023, 10)}
+    filed = {1: october, 2: december, 3: december, 4: Month(2023, 10), 5: Month(2023, 7)}
     write_irs_files(tmp_path, now=chapters, last_filed=filed)
     (parent,) = parents.rank(tmp_path, TODAY, MAY).parents
     assert [(c.group.ein, c.due) for c in parent.at_risk] == [
         ("000000001", MAY),
         ("000000003", MAY),
+        ("000000005", dt.date(2027, 3, 15)),
     ]
+    (parent,) = parents.rank(tmp_path, TODAY, MAY, is_for_messages=True).parents
+    assert [(c.group.ein, c.due) for c in parent.at_risk] == [
+        ("000000001", MAY),
+        ("000000002", MAY),  # In a message, the earlier of the two counts.
+        ("000000003", MAY),
+    ], "number 5 has to wait for files from after December 15"
 
 
 def test_spots_a_parent_set_up_to_file_group_returns(ranking: Ranking) -> None:

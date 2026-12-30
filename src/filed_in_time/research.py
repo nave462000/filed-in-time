@@ -210,7 +210,7 @@ def find_targets(
             filing
             and state in (None, group.state)
             and risk.assess(filing, group) is Status.AT_RISK
-            and risk.loss_date(filing, group) == due
+            and risk.day_to_give(filing, group, as_of) == due
         ):
             targets.append(
                 Target(

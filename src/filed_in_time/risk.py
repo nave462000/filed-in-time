@@ -6,6 +6,7 @@ import datetime as dt
 from enum import StrEnum
 from typing import NamedTuple
 
+from filed_in_time import deadlines
 from filed_in_time.deadlines import Month, loss_deadline
 from filed_in_time.irs import Filing, Group
 
@@ -53,6 +54,11 @@ def assess(filing: Filing, group: Group | None) -> Status:
 def loss_date(filing: Filing, group: Group) -> dt.date:
     """When the group loses its status if it files nothing more."""
     return loss_deadline(filing.year_end, group.tax_year_ends_in).due
+
+
+def day_to_give(filing: Filing, group: Group, as_of: dt.date) -> dt.date:
+    """The day to name in a message to or about the group. It's never later than `loss_date`."""
+    return deadlines.day_to_give(filing.year_end, group.tax_year_ends_in, as_of)
 
 
 def is_soon(due: dt.date, today: dt.date) -> bool:

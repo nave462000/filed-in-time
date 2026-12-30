@@ -257,6 +257,20 @@ ALTER TABLE hand_checks ADD COLUMN left_out INTEGER NOT NULL DEFAULT 0;
 )
 """The database layout, one step for each version. Opening an older file adds what it's missing."""
 
+_ADDED = """
+CREATE TABLE IF NOT EXISTS deadlines (  -- the ones that messages have to give, by the newest files
+    organization TEXT PRIMARY KEY,      -- "group:<EIN>", as in drafts
+    due          TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS draft_deadlines (  -- the ones that each draft was written with
+    draft_id INTEGER NOT NULL REFERENCES drafts (id) ON DELETE CASCADE,
+    ein      TEXT NOT NULL,
+    due      TEXT NOT NULL,
+    PRIMARY KEY (draft_id, ein)
+) STRICT;
+"""
+"""Added without a new version, so that the last release can still open the file if we go back."""
+
 
 class StoreError(Exception):
     """The database file can't be used."""
@@ -312,10 +326,12 @@ class Kind(StrEnum):
 
 
 class Subject(NamedTuple):
-    """A group a draft is about, and the last filing the draft gives for it."""
+    """A group a draft is about, and what the draft says about it."""
 
     ein: str
     last_filed: Month
+    due: dt.date | None = None
+    """None if an older version wrote the draft."""
 
 
 class Standing(NamedTuple):
@@ -521,6 +537,7 @@ def open_store(data_dir: Path) -> Iterator[Store]:
             raise StoreError(f"{path} was made by another version of this program. Move it aside")
         for number, step in enumerate(_STEPS[version:], version + 1):
             connection.executescript(f"BEGIN; {step} PRAGMA user_version = {number}; COMMIT;")
+        connection.executescript(_ADDED)
         yield Store(connection)
     finally:
         connection.close()
@@ -584,6 +601,10 @@ class Store:
             [(draft.key, subject.ein, str(subject.last_filed)) for subject in draft.subjects],
         )
         self._connection.executemany(
+            "INSERT INTO draft_deadlines (draft_id, ein, due) VALUES (?, ?, ?)",
+            [(row.lastrowid, s.ein, s.due.isoformat()) for s in draft.subjects if s.due],
+        )
+        self._connection.executemany(
             "INSERT INTO evidence (draft_id, claim, source_url, checked_on, quote, dated, "
             "page_check) VALUES (?, ?, ?, ?, ?, ?, ?)",
             [
@@ -634,9 +655,16 @@ class Store:
             ),
             edited=bool(row["edited"]),
             subjects=tuple(
-                Subject(subject["ein"], _month(subject["last_filed"]))
+                Subject(
+                    subject["ein"],
+                    _month(subject["last_filed"]),
+                    dt.date.fromisoformat(subject["due"]) if subject["due"] else None,
+                )
                 for subject in self._connection.execute(
-                    "SELECT * FROM subjects WHERE draft_key = ? ORDER BY ein", (row["key"],)
+                    "SELECT ein, last_filed, due FROM subjects LEFT JOIN "
+                    "(SELECT ein, due FROM draft_deadlines WHERE draft_id = ?) USING (ein) "
+                    "WHERE draft_key = ? ORDER BY ein",
+                    (row["id"], row["key"]),
                 )
             ),
             revision=row["revision"],
@@ -1147,21 +1175,25 @@ class Store:
                     ),
                 )
 
-    def deadline(self, ein: str) -> dt.date | None:
-        """When a group we've researched loses its status, by the newest files."""
-        query = "SELECT target FROM findings WHERE ein = ?"
-        row = self._connection.execute(query, (ein,)).fetchone()
-        return Target.from_json(row["target"]).due if row else None
+    def deadline(self, organization: str) -> dt.date | None:
+        """The one that a message has to give for this group, by the newest files."""
+        query = "SELECT due FROM deadlines WHERE organization = ?"
+        row = self._connection.execute(query, (organization,)).fetchone()
+        return dt.date.fromisoformat(row["due"]) if row else None
 
-    def correct_deadlines(self, deadlines: Mapping[str, dt.date]) -> None:
-        """Keep them up to date for the groups we've researched.
+    def save_deadlines(self, deadlines: Mapping[str, dt.date]) -> None:
+        """Keep them up to date for everyone we've drafted for or researched.
 
         One moves if a group changes its tax year, or if the rule in this program is corrected.
         """
         with self._together():
+            self._connection.executemany(
+                "INSERT OR REPLACE INTO deadlines VALUES (?, ?)",
+                [(organization, due.isoformat()) for organization, due in deadlines.items()],
+            )
             for row in self._connection.execute("SELECT ein, target FROM findings").fetchall():
                 target = Target.from_json(row["target"])
-                due = deadlines.get(target.ein, target.due)
+                due = deadlines.get(f"group:{target.ein}", target.due)
                 if due != target.due:
                     self._connection.execute(
                         "UPDATE findings SET target = ? WHERE ein = ?",

@@ -68,8 +68,11 @@ class Ranking:
         return sum(parent.expected_losses(self.typical_share) for parent in parents)
 
 
-def rank(data_dir: Path, today: dt.date, until: dt.date) -> Ranking:
-    """Find every chapter due to lapse between two days, and rank their parents."""
+def rank(data_dir: Path, today: dt.date, until: dt.date, is_for_messages: bool = False) -> Ranking:
+    """Find every chapter due to lapse between two days, and rank their parents.
+
+    The totals go by the most likely day for each chapter. Messages go by the earliest possible one.
+    """
     parents: defaultdict[str, Parent] = defaultdict(lambda: Parent(""))
     _count_last_year(parents, data_dir)
 
@@ -80,6 +83,7 @@ def rank(data_dir: Path, today: dt.date, until: dt.date) -> Ranking:
         if could_lose_status(filing.year_end, today, until)
     }
     active = [sources.latest(source, data_dir) for source in sources.ACTIVE_LIST]
+    as_of = min(epostcards.published, *(file.published for file in active))
     last_full_year = Month(today.year - 1, 1)
     for group in irs.read_groups(file.path for file in active):
         if group.group_number == _NO_PARENT:
@@ -95,7 +99,11 @@ def rank(data_dir: Path, today: dt.date, until: dt.date) -> Ranking:
             parent.up_to_date += bool(group.last_return and group.last_return >= last_full_year)
             filing = soon.get(group.ein)
             if filing and risk.assess(filing, group) is Status.AT_RISK:
-                due = risk.loss_date(filing, group)
+                due = (
+                    risk.day_to_give(filing, group, as_of)
+                    if is_for_messages
+                    else risk.loss_date(filing, group)
+                )
                 if today <= due <= until:
                     parent.at_risk.append(AtRisk(group, filing.year_end, due))
 
@@ -110,7 +118,6 @@ def rank(data_dir: Path, today: dt.date, until: dt.date) -> Ranking:
         (parent for parent in parents.values() if parent.at_risk),
         key=lambda parent: (-parent.expected_losses(typical_share), parent.group_number),
     )
-    as_of = min(epostcards.published, *(file.published for file in active))
     return Ranking(ranked, typical_share, as_of)
 
 

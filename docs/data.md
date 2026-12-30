@@ -44,6 +44,11 @@ that's too late for 16. The old month names the right day for 18, and one that's
 A group whose day has passed isn't counted any more, even if the IRS still lists it. On December 30,
 2026, that left out seven groups whose day would still have been ahead by their old month.
 
+**A message names the earlier day.** Such a group has two possible ones: the day by this rule, and the
+day by its old month. Filing too early costs nothing, and too late costs the status. So we write in time
+for the earlier one, as long as it's still ahead. On the same 353 groups, that day was too late for 3, not
+for 16. Among the groups at risk today, 54 get an earlier day than in the totals. Nobody gets a later one.
+
 A group is at risk if that deadline falls in the next 12 months and all of these hold:
 
 - it's on the active list

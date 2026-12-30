@@ -71,7 +71,7 @@ def refresh_standings(data_dir: Path, store: Store) -> dt.date:
         if _Files.newest(data_dir).mark() == mark:
             # The standings come last. They're what says that all of this is done.
             store.save_screening(left_out, min(file.checked for file in files.lists).date())
-            store.correct_deadlines(deadlines)
+            store.save_deadlines(deadlines)
             store.save_standings(standings)
 
 
@@ -115,7 +115,7 @@ def _look_up(
     files: _Files, wanted: Set[str], parents: Set[str], screen: Screen, mark: str
 ) -> tuple[dict[str, Standing], dict[str, str], dict[str, dt.date]]:
     """How each group stands, why nobody may write to an organization (or a blank if we may), and
-    each group's deadline."""
+    the deadline that a message has to give for each group."""
     filings = {f.ein: f for f in irs.read_filings(files.epostcards.path) if f.ein in wanted}
     groups: dict[str, Group] = {}
     # A parent organization goes by what's known about its head office.
@@ -140,7 +140,9 @@ def _look_up(
     # Nobody can say anything about a head office that isn't there. It may have lost its status.
     left_out |= {f"parent:{n}": _NO_OFFICE for n in parents if not offices[f"parent:{n}"]}
     deadlines = {
-        ein: risk.loss_date(filing, groups[ein]) for ein, filing in filings.items() if ein in groups
+        f"group:{ein}": risk.day_to_give(filing, groups[ein], files.as_of)
+        for ein, filing in filings.items()
+        if ein in groups
     }
     return standings, left_out, deadlines
 
@@ -252,12 +254,15 @@ def _out_of_date(draft: Draft, store: Store, today: dt.date, newest: dt.date | N
         return [f"It gives IRS files from {long_date(draft.as_of)}, too long ago. {_WRITE_AGAIN}"]
     if not draft.subjects:
         return [f"It doesn't record which groups it's about. {_WRITE_AGAIN}"]
+    if any(subject.due is None for subject in draft.subjects):
+        return [f"An older version wrote it, and its deadlines may be wrong. {_WRITE_AGAIN}"]
     changed = store.out_of_date(draft.key, newest)
     if not changed:
-        whom, _, number = draft.organization_key.partition(":")
-        if whom == "group" and store.deadline(number) not in (None, draft.due):
-            return [f"Its deadline isn't the one in the message any more. {_WRITE_AGAIN}"]
-        return []
+        moved = sum(store.deadline(f"group:{s.ein}") not in (None, s.due) for s in draft.subjects)
+        if not moved:
+            return []
+        which = "Its deadline" if len(draft.subjects) == 1 else f"The deadline of {moved} of them"
+        return [f"{which} has changed since this was written. {_WRITE_AGAIN}"]
     if len(draft.subjects) == 1:
         return ["The group has filed or left the IRS list since, so it doesn't need this."]
     return [

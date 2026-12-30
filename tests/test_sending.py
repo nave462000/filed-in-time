@@ -44,7 +44,7 @@ pytestmark = pytest.mark.usefixtures("clock")
 TODAY = dt.date(2027, 1, 5)
 DAY_20, DAY_21 = (TODAY + dt.timedelta(days=days) for days in (20, 21))
 NEWEST = dt.date(2026, 12, 7)
-ONE, TWO = Subject("000000001", DECEMBER_2023), Subject("000000002", DECEMBER_2023)
+ONE, TWO = (Subject(f"00000000{number}", DECEMBER_2023, MAY) for number in (1, 2))
 READY = DRAFT._replace(subjects=(ONE, TWO))
 STILL = Standing(Status.AT_RISK, DECEMBER_2023, NEWEST)
 
@@ -302,7 +302,7 @@ def test_waits_if_any_group_in_it_has_filed_or_gone(
         assert "1 of its 2 groups have filed or left" in why(store)
         assert "--draft --replace" in why(store)
     else:
-        three = READY._replace(subjects=(ONE, TWO, Subject("000000003", DECEMBER_2023)))
+        three = READY._replace(subjects=(ONE, TWO, Subject("000000003", DECEMBER_2023, MAY)))
         store.save([three], replace=True)
         store.approve(three.key, three.fingerprint)
         assert "1 of its 3 groups have filed or left" in why(store, three)
@@ -631,7 +631,7 @@ def test_looks_groups_up_in_the_newest_files(tmp_path: Path) -> None:
         now=[chapter(1), chapter(2), chapter(3, last_return=Month(2025, 12))],
         last_filed={1: DECEMBER_2023, 2: Month(2025, 12), 3: DECEMBER_2023, 9: DECEMBER_2023},
     )
-    three, gone = (Subject(f"00000000{number}", DECEMBER_2023) for number in (3, 4))
+    three, gone = (Subject(f"00000000{number}", DECEMBER_2023, MAY) for number in (3, 4))
     with open_store(tmp_path) as store:
         store.save([READY._replace(subjects=(ONE, TWO, three, gone))])
         assert sending.refresh_standings(tmp_path, store) == NEWEST
@@ -645,21 +645,57 @@ def test_looks_groups_up_in_the_newest_files(tmp_path: Path) -> None:
     }
 
 
-def test_a_contact_never_keeps_an_old_deadline(tmp_path: Path) -> None:
+JUNE, NOVEMBER = Month(2024, 6), dt.date(2027, 11, 15)
+
+
+@pytest.mark.parametrize(
+    ("due", "said"),
+    [
+        (MAY, ""),
+        (NOVEMBER, "Its deadline has changed since this was written. Write it again"),
+        (None, "An older version wrote it, and its deadlines may be wrong. Write it again"),
+    ],
+)
+def test_a_message_waits_if_its_deadline_has_changed(
+    tmp_path: Path, due: dt.date | None, said: str
+) -> None:
     """A group can change its tax year, and a rule can be corrected."""
-    write_irs_files(tmp_path, now=[group(1, tax_year_ends_in=6)], last_filed={1: DECEMBER_2023})
-    november = dt.date(2027, 11, 15)
-    draft = READY._replace(key=f"group:{TARGET.ein}", due=MAY)
+    now = [group(1, last_return=JUNE, tax_year_ends_in=12), group(2)]
+    write_irs_files(tmp_path, now=now, last_filed={1: JUNE, 2: DECEMBER_2023})
+    old = TARGET._replace(last_filed=JUNE, due=NOVEMBER)
+    draft = READY._replace(key=f"group:{TARGET.ein}", subjects=(Subject(TARGET.ein, JUNE, due),))
     with open_store(tmp_path) as store:
-        store.save_site(TARGET, 1, "a contact to check", ANSWER, {"claims": [], "contact": ""})
-        store.save_site(TARGET._replace(ein="000000002"), 2, "a contact to check", ANSWER, {})
-        assert "deadline isn't the one in the message" not in why(store, draft)
+        for number, target in enumerate((old, TARGET._replace(ein="000000002"))):
+            store.save_site(target, number, "a contact to check", ANSWER, {})
+        store.save([draft])
         sending.refresh_standings(tmp_path, store)
-        assert [finding.target.due for finding in store.findings()] == [november, MAY]
-        assert "Its deadline isn't the one in the message any more." in why(store, draft)
-        assert "deadline isn't the one in" not in why(store, draft._replace(due=november))
-        unknown = draft._replace(key="group:000000003")
-        assert "deadline isn't the one in" not in why(store, unknown), "nobody has looked it up"
+        assert [finding.target.due for finding in store.findings()] == [MAY, MAY]
+        reasons = why(store, store.drafts()[0])
+        assert said in reasons
+        assert ("deadline" in reasons) is bool(said)
+
+
+def test_an_email_to_a_parent_waits_if_an_older_version_wrote_any_of_it(store: Store) -> None:
+    for subjects, waits in (((ONE, TWO), False), ((ONE, TWO._replace(due=None)), True)):
+        reasons = why(store, READY._replace(subjects=subjects))
+        assert ("An older version wrote it" in reasons) is waits
+
+
+def test_an_email_to_a_parent_waits_if_one_of_its_deadlines_has_changed(tmp_path: Path) -> None:
+    """Whatever the owner has made of its text. That's no place to look for a date."""
+    now = [
+        head_office(9),
+        chapter(1, last_return=JUNE, tax_year_ends_in=12),
+        chapter(2, tax_year_ends_in=6),  # May is still the earlier day.
+    ]
+    write_irs_files(tmp_path, now=now, last_filed={1: JUNE, 2: DECEMBER_2023})
+    changed = "The deadline of 1 of them has changed since this was written."
+    with open_store(tmp_path) as store:
+        for due, waits in ((NOVEMBER, True), (MAY, False)):
+            store.save([READY._replace(subjects=(Subject(ONE.ein, JUNE, due), TWO))], replace=True)
+            store.edit(READY.key, READY.address, Message("In my own words", "No dates at all"))
+            sending.refresh_standings(tmp_path, store)
+            assert (changed in why(store, store.drafts()[0])) is waits
 
 
 def test_a_group_that_has_filed_needs_no_new_message(tmp_path: Path) -> None:
@@ -670,7 +706,7 @@ def test_a_group_that_has_filed_needs_no_new_message(tmp_path: Path) -> None:
         store.save_site(TARGET, 1, "a contact to check", ANSWER, {"claims": [], "contact": ""})
         store.save([draft])
         sending.refresh_standings(tmp_path, store)
-        assert store.deadline(TARGET.ein) == dt.date(2029, 5, 15)
+        assert store.deadline(f"group:{TARGET.ein}") == dt.date(2029, 5, 15)
         assert "so it doesn't need this" in why(store, draft)
         assert "Write it again" not in why(store, draft)
 
@@ -837,7 +873,7 @@ def test_a_single_group_waits_until_a_person_has_confirmed_its_contact(store: St
 
 def test_nothing_goes_to_anyone_an_authority_has_acted_against_since(tmp_path: Path) -> None:
     """They weren't on any list yet when their message was approved."""
-    about = (Subject(TARGET.ein, DECEMBER_2023),)
+    about = (Subject(TARGET.ein, DECEMBER_2023, MAY),)
     single = DRAFT._replace(key=f"group:{TARGET.ein}", subjects=about)
     to_office = DRAFT._replace(key="parent:0042", subjects=about)
     left_out = "left out, because California's Attorney General has suspended or revoked its"

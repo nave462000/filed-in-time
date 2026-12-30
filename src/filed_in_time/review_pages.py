@@ -387,6 +387,7 @@ def draft_edit(draft: Draft, token: str) -> Html:
 <h1>Edit: {organization}</h1>
 <p>Saving a change cancels any approval, because approval covers one exact text and address.</p>
 <form method="post" action="{path}/edit">{token}
+<input type="hidden" name="fingerprint" value="{fingerprint}">
 <label>Address ({channel}) <input name="address" value="{address}" required></label>
 <label>Subject <input name="subject" value="{subject}" required></label>
 <label>Message <textarea name="body" rows="32" required>
@@ -399,6 +400,7 @@ def draft_edit(draft: Draft, token: str) -> Html:
         subject=draft.message.subject,
         body=draft.message.body,
         token=_token(token),
+        fingerprint=draft.fingerprint,
     )
 
 

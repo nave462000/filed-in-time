@@ -317,6 +317,8 @@ class _Handler(BaseHTTPRequestHandler):
         if match[2] == "reject":
             store.reject(draft.key, ": ".join(filter(None, [form["reason"], form.get("note", "")])))
             return _Redirect("/?done=rejected")
+        if form["fingerprint"] != draft.fingerprint:
+            raise ApprovalError("This draft has changed since you opened it. Please edit it again.")
         body = form["body"].replace("\r\n", "\n").strip() + "\n"
         store.edit(draft.key, form["address"].strip(), Message(form["subject"].strip(), body))
         return _Redirect(f"{draft_path(draft)}?done=saved")

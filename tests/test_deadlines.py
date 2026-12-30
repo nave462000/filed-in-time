@@ -3,7 +3,13 @@ from itertools import product
 
 import pytest
 
-from filed_in_time.deadlines import Month, could_lose_status, filing_deadline, loss_deadline
+from filed_in_time.deadlines import (
+    Month,
+    could_lose_status,
+    day_to_give,
+    filing_deadline,
+    loss_deadline,
+)
 
 
 @pytest.mark.parametrize(
@@ -57,6 +63,19 @@ def test_counts_right_whatever_month_a_tax_year_ended_in_and_ends_in_now() -> No
         if now == old:
             assert third == last.plus(36)
     assert not could_lose_status(Month(2024, 12), dt.date(2030, 1, 1), dt.date(2030, 12, 31))
+
+
+def test_a_message_never_gives_a_later_day_than_the_rule() -> None:
+    """It gives an earlier one if that's the month its tax year ended in, and still possible."""
+    a_day = dt.timedelta(days=1)
+    for old, now in product(range(1, 13), repeat=2):
+        last = Month(2024, old)
+        rule, other = loss_deadline(last, now).due, loss_deadline(last).due
+        for as_of in (dt.date(2026, 12, 7), other):
+            assert day_to_give(last, now, as_of) == min(rule, other)
+        for as_of in (other + a_day, rule, rule + a_day, rule + 400 * a_day):
+            assert day_to_give(last, now, as_of) == (rule if as_of > other else min(rule, other))
+    assert day_to_give(Month(2023, 12), 0, dt.date(2026, 12, 7)) == dt.date(2027, 5, 17)
 
 
 def test_the_irs_example_of_an_adjusted_date() -> None:
