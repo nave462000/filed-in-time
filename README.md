@@ -122,8 +122,9 @@ IRS updates its files every month.
   IRS, and how to opt out.
 - **One message and at most one reminder.** Nothing more after a reply, an opt-out or a filing
   ([everything that's checked](docs/sending.md)).
-- **Some groups hear nothing from us.** Those a public authority has barred, sanctioned or stripped of
-  a state exemption are [left out](docs/screening.md), and so is any group the owner has doubts about.
+- **Some groups hear nothing from us.** Anyone the US government has sanctioned or barred is
+  [left out](docs/screening.md), and so are those California has suspended. A person also searches for
+  charges and lawsuits before anyone is written to. In doubt, a group is left out.
 - **No list of at-risk groups is published here.** It would mostly help scammers. This repository
   holds totals only.
 - **Officers' names and home addresses stay out.** The IRS files contain them, and the code never

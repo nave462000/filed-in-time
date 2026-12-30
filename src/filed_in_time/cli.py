@@ -270,9 +270,10 @@ def _parents(args: argparse.Namespace) -> None:
     if not drafting:
         print(parents.to_text(ranking, args.top), end="")
         return
+    screen = screening.load(args.data_dir)
     with open_store(args.data_dir) as store:
         first_sent = sending.due_a_reminder(store, args.today) if args.remind else None
-    _save(args, outreach.draft_parents(ranking, notes, _sender(args), first_sent))
+    _save(args, outreach.draft_parents(ranking, notes, _sender(args), screen, first_sent))
 
 
 def _sender(args: argparse.Namespace) -> messages.Sender:
@@ -301,13 +302,13 @@ def _claude() -> Iterator[Anthropic]:
 
 
 def _screened(args: argparse.Namespace, targets: list[Target]) -> list[Target]:
-    """Drop the groups that a public authority has acted against, and say how many."""
+    """Drop the groups that are on one of the lists of who to leave out, and say how many."""
     screen = screening.load(args.data_dir)
     kept = [t for t in targets if not screen.reason(t.ein, t.name, t.city, t.state)]
     if left_out := len(targets) - len(kept):
         print(
-            f"{left_out:,} of {len(targets):,} groups are left out, because a public authority has "
-            "acted against them."
+            f"{left_out:,} of {len(targets):,} groups are left out, because they're on a list of "
+            "who not to write to."
         )
     return kept
 

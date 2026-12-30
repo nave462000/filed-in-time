@@ -1,0 +1,143 @@
+# Organizations that the US government lists for terrorism, by every name it gives them.
+# screening.py leaves out anyone with one of these names. Both lists are short and rarely change.
+# Copied on December 30, 2026.
+
+# Charities whose tax exemption the IRS has suspended under section 501(p):
+# https://www.irs.gov/charities-non-profits/charitable-organizations/suspensions-pursuant-to-code-section-501p
+Al Haramain Islamic Foundation
+Benevolence International Foundation
+Global Relief Foundation
+Goodwill Charitable Organization
+Al-Shahid Social Association
+Educational Development Association
+Holy Land Foundation for Relief and Development
+Islamic African Relief Agency - USA
+Islamic American Relief Agency - USA
+Rabbi Meir Kahane Memorial Fund
+Tamil Foundation
+Tamils Rehabilitation Organization
+
+# The State Department's Terrorist Exclusion List:
+# https://www.state.gov/terrorist-exclusion-list/
+Afghan Support Committee
+Ahya ul Turas
+Jamiat Ayat-ur-Rhas al Islamia
+Jamiat Ihya ul Turath al Islamia
+Lajnat el Masa Eidatul Afghania
+Al Taqwa Trade, Property and Industry Company Ltd
+Al Taqwa Trade, Property and Industry
+Al Taqwa Trade, Property and Industry Establishment
+Himmat Establishment
+Waldenberg, AG
+Al-Hamati Sweets Bakeries
+Al-Ittihad al-Islami
+Al-Manar
+Al-Ma'unah
+Al-Nur Honey Center
+Al-Rashid Trust
+Al-Shifa Honey Press for Industry and Commerce
+Al-Wafa al-Igatha al-Islamia
+Wafa Humanitarian Organization
+Al Wafa
+Al Wafa Organization
+Alex Boncayao Brigade
+Anarchist Faction for Overthrow
+Army for the Liberation of Rwanda
+Interahamwe
+Asbat al-Ansar
+Babbar Khalsa International
+Bank Al Taqwa Ltd
+Al Taqwa Bank
+Bank Al Taqwa
+Black Star
+Continuity Irish Republican Army
+Continuity Army Council
+Darkazanli Company
+Dhamat Houmet Daawa Salafia
+Group Protectors of Salafist Preaching
+Houmat Ed Daawa Es Salifiya
+Katibat El Ahoual
+Protectors of the Salafist Predication
+El-Ahoual Battalion
+Katibat El Ahouel
+Houmate Ed-Daawa Es-Salafia
+Horror Squadron
+Djamaat Houmat Eddawa Essalafia
+Djamaatt Houmat Ed Daawa Es Salafiya
+Salafist Call Protectors
+Djamaat Houmat Ed Daawa Es Salafiya
+Houmate el Da'awaa es-Salafiyya
+Protectors of the Salafist Call
+Houmat ed-Daaoua es-Salafia
+Group of Supporters of the Salafiste Trend
+Group of Supporters of the Salafist Trend
+First of October Antifascist Resistance Group
+GRAPO
+Grupo de Resistencia Anti-Fascista Premero De Octubre
+Harakat ul Jihad i Islami
+International Sikh Youth Federation
+Islamic Army of Aden
+Islamic Renewal and Reform Organization
+Jamiat al-Ta'awun al-Islamiyya
+Jamiat ul-Mujahideen
+Japanese Red Army
+Jaysh-e-Mohammed
+Jayshullah
+Jerusalem Warriors
+Lashkar-e-Tayyiba
+Army of the Righteous
+Loyalist Volunteer Force
+Makhtab al-Khidmat
+Moroccan Islamic Combatant Group
+Groupe Islamique Combattant Marocain
+Nada Management Organization
+Al Taqwa Management Organization SA
+New People's Army
+Orange Volunteers
+People Against Gangsterism and Drugs
+PAGAD
+Red Brigades-Combatant Communist Party
+BR-PCC
+Red Hand Defenders
+Revival of Islamic Heritage Society
+Jamia Ihya ul Turath
+Jamiat Ihia Al- Turath Al-Islamiya
+Revival of Islamic Society Heritage on the African Continent
+Revolutionary Proletarian Nucleus
+Revolutionary United Front
+Salafist Group for Call and Combat
+Allied Democratic Forces
+Islamic International Brigade
+International Battalion
+Islamic Peacekeeping International Brigade
+Peacekeeping Battalion
+International Brigade
+Islamic Peacekeeping Army
+Islamic Peacekeeping Brigade
+Lord's Resistance Army
+Pentagon Gang
+Riyadus-Salikhin Reconnaissance and Sabotage Battalion of Chechen Martyrs
+Riyadus-Salikhin Reconnaissance and Sabotage Battalion
+Riyadh-as-Saliheen
+Sabotage and Military Surveillance Group of the Riyadh al-Salihin Martyrs
+Riyadus-Salikhin Reconnaissance and Sabotage Battalion of Shahids
+Special Purpose Islamic Regiment
+Islamic Special Purpose Regiment
+al-Jihad-Fisi-Sabililah Special Islamic Regiment
+Islamic Regiment of Special Meaning
+Tunisian Combat Group
+Groupe Combattant Tunisien
+Jama'a Combattante Tunisien
+Tunisian Combatant Group
+Turkish Hizballah
+Ulster Defense Association
+Ulster Freedom Fighters
+Ummah Tameer E-Nau
+Foundation for Construction
+Nation Building
+Reconstruction Foundation
+Reconstruction of the Islamic Community
+Reconstruction of the Muslim Ummah
+Ummah Tameer I-Nau
+Ummah Tameer-I-Pau
+Youssef M. Nada & Co. Gesellschaft M.B.H

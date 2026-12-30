@@ -78,6 +78,7 @@ class _Files(NamedTuple):
     epostcards: CachedFile
     active: tuple[CachedFile, ...]
     lists: tuple[CachedFile, ...]
+    own_list: Path
 
     @classmethod
     def newest(cls, data_dir: Path) -> _Files:
@@ -85,6 +86,7 @@ class _Files(NamedTuple):
             sources.latest(sources.EPOSTCARDS, data_dir),
             tuple(sources.latest(source, data_dir) for source in sources.ACTIVE_LIST),
             tuple(sources.latest(source, data_dir) for source in sources.LISTS),
+            screening.own_list(data_dir),
         )
 
     @property
@@ -95,7 +97,8 @@ class _Files(NamedTuple):
         """Changes with any new file, not only the oldest, and with an update of this program."""
         every = (self.epostcards, *self.active, *self.lists)
         marks = [f"{file.published}/{file.checked.timestamp():.0f}" for file in every]
-        return " ".join([*marks, _program()])
+        own = self.own_list.stat().st_mtime_ns if self.own_list.exists() else 0
+        return " ".join([*marks, str(own), _program()])
 
 
 @cache
@@ -192,11 +195,22 @@ def reasons_to_wait(
         reasons += _reminder(draft, store, today)
     if draft.due <= today:
         reasons.append(f"Its first deadline has passed. {_WRITE_AGAIN}")
+    if whom == "parent" and (barred := _barred(draft, store)):
+        reasons.append(
+            f"{barred} of its {len(draft.subjects)} groups are left out now, because an authority "
+            f"has acted against them. {_WRITE_AGAIN}"
+        )
     reasons += _out_of_date(draft, store, today, newest)
     reasons += trial.reasons_to_wait(draft, store, today)
     if problem := too_many_bounces(store):
         reasons.append(problem)
     return reasons
+
+
+def _barred(draft: Draft, store: Store) -> int:
+    """How many of the groups in a message to a parent organization nobody may write to."""
+    left_out = store.left_out()
+    return sum(f"group:{subject.ein}" in left_out for subject in draft.subjects)
 
 
 def _reminder(draft: Draft, store: Store, today: dt.date) -> list[str]:

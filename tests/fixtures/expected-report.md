@@ -31,7 +31,7 @@ Those at risk, by deadline:
 
 ## Groups that hear nothing from us
 
-2 (67%) of the groups at risk are left out, because a public authority has acted against them. In California, missed paperwork alone can lead to that.
+2 (67%) of the groups at risk are on a list of who to leave out. In California, missed paperwork alone can lead to that.
 
 | Why | Groups | In CA |
 | --- | ---: | ---: |

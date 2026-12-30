@@ -11,6 +11,7 @@ import datetime as dt
 import tomllib
 import urllib.parse
 from collections.abc import Container, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -18,6 +19,7 @@ from filed_in_time import messages, survey
 from filed_in_time.messages import Sender
 from filed_in_time.parents import Ranking
 from filed_in_time.risk import Status
+from filed_in_time.screening import Screen
 from filed_in_time.store import REMINDER, Draft, Evidence, Finding, Sent, Standing, Subject
 
 
@@ -70,14 +72,19 @@ def draft_parents(
     ranking: Ranking,
     researched: list[ParentNotes],
     sender: Sender,
+    screen: Screen,
     first_sent: Mapping[str, Sent] | None = None,
 ) -> list[Draft]:
     """Write one email for each researched parent that still has a chapter at risk.
 
-    Given `first_sent`, the first messages to some of them, write reminders to those. A reminder
-    goes to the address the first one really went to, which the owner may have corrected.
+    It doesn't name a chapter that a public authority has acted against. Given `first_sent`, the
+    first messages to some of them, write reminders to those. A reminder goes to the address the
+    first one really went to, which the owner may have corrected.
     """
-    parents = {f"parent:{parent.group_number}": parent for parent in ranking.parents}
+    parents = {}
+    for ranked in ranking.parents:
+        if chapters := [c for c in ranked.at_risk if not screen.first_reason([c.group])]:
+            parents[f"parent:{ranked.group_number}"] = replace(ranked, at_risk=chapters)
     drafts = []
     for notes in researched:
         key = f"parent:{notes.group_number}"

@@ -21,7 +21,7 @@ from test_messages import at_risk, parent
 from test_research import TARGET
 from test_store import DRAFT, ask_to_stop, bounce_back
 
-from filed_in_time import irs, mail, messages, sending, sources
+from filed_in_time import irs, mail, messages, screening, sending, sources
 from filed_in_time.deadlines import Month
 from filed_in_time.irs import Group
 from filed_in_time.mail import MailError, RefusedError, Settings
@@ -835,6 +835,34 @@ def test_nothing_goes_to_anyone_an_authority_has_acted_against_since(tmp_path: P
         assert screened(store, only_members, "2026-12-26") == (True, False), "the office may know"
         assert screened(store, {5: "Revoked"}, "2026-12-27") == (False, True)
         assert screened(store, {}, "2026-12-28") == (False, False), "it was cleared"
+
+
+def test_a_message_that_names_a_barred_chapter_has_to_be_written_again(tmp_path: Path) -> None:
+    """We help nobody whom an authority has acted against, through their head office either."""
+    draft = READY._replace(subjects=(ONE, TWO))
+    filed = {1: DECEMBER_2023, 2: DECEMBER_2023}
+    write_irs_files(tmp_path, now=[head_office(9), chapter(1), chapter(2)], last_filed=filed)
+    with open_store(tmp_path) as store:
+        add(store, draft)
+        sending.refresh_standings(tmp_path, store)
+        assert why(store, draft) == ""
+        write_lists(tmp_path, barred={2: "Revoked"}, published="2027-01-04")
+        sending.refresh_standings(tmp_path, store)
+        assert "1 of its 2 groups are left out now, because an authority" in why(store, draft)
+        reminder = draft._replace(key=draft.key + REMINDER)
+        assert "1 of its 2 groups are left out now" in why(store, reminder)
+
+
+def test_the_owners_own_list_counts_as_soon_as_it_changes(tmp_path: Path) -> None:
+    write_irs_files(tmp_path, now=[head_office(9), chapter(1)], last_filed={1: DECEMBER_2023})
+    draft = READY._replace(subjects=(ONE,))
+    with open_store(tmp_path) as store:
+        add(store, draft)
+        sending.refresh_standings(tmp_path, store)
+        for listed, waits in (("000000009", True), ("000000008", False)):
+            screening.own_list(tmp_path).write_text(listed)
+            sending.refresh_standings(tmp_path, store)
+            assert ("it's on the owner's own list" in why(store, draft)) is waits
 
 
 def test_nothing_goes_to_a_head_office_that_cannot_be_looked_up(tmp_path: Path) -> None:

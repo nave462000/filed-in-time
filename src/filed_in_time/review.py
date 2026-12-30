@@ -242,7 +242,7 @@ class _Handler(BaseHTTPRequestHandler):
                 form["usable"],
                 form.get("note", "").strip(),
                 dt.datetime.now(tz=dt.UTC).date(),
-                "left_out" in form,
+                left_out=form["trouble"] != "no",
             )
             store.save_hand_check(match[1], check)
             left_out = self._left_out(store)
@@ -275,6 +275,9 @@ class _Handler(BaseHTTPRequestHandler):
             replies.heard_another_way(store, draft, stop, form.get("note", "").strip())
             return _Redirect("/replies?done=" + ("stopped" if stop else "saved"))
         if match[2] == "approve":
+            if review_pages.needs_a_look(draft) and form.get("looked") != "yes":
+                text = "Search for charges and lawsuits first, and tick the box."
+                raise _RefusedError(HTTPStatus.BAD_REQUEST, text)
             store.approve(draft.key, form["fingerprint"])
             return _Redirect("/?done=approved")
         if match[2] == "reject":

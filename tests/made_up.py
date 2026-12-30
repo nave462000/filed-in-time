@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import io
 import os
 import zipfile
 from collections.abc import Iterable, Sequence
@@ -94,11 +95,14 @@ def write_lists(
     published: str = "2026-12-16",
     checked: str = "",
     barred_by_name: Sequence[tuple[str, str, str, str]] = (),
+    excluded: Sequence[str] = (),
+    from_health_care: Sequence[str] = (),
 ) -> None:
     """Write the lists of groups that a public authority has acted against.
 
     `checked` is the day we last looked for newer ones. If blank, it's the day they're from.
-    `barred_by_name` has entries without a tax ID: the name, city, state and status.
+    `barred_by_name` has entries without a tax ID: the name, city, state and status. `aliases` and
+    `excluded` are other names of made-up organizations.
     """
     order = "Cease and Desist Order"
 
@@ -124,23 +128,36 @@ def write_lists(
             *(("8000001", name, f"{city[:20]:<20}", "05/16/2024") for name, city in revoked),
         ],
         sources.SANCTIONED: [
-            *((str(n), name, "-0- ", "SDGT", *["-0- "] * 8) for n, name in enumerate(sanctioned)),
-            ("900", "MADE UP TRADING CO", "-0- ", "SDGT", *["-0- "] * 8),
-            ("901", "PERSON, Made Up", "individual", "SDGT", *["-0- "] * 8),
-            ("\x1a",),
+            ("_id", "source", "type", "name", "alt_names", "ids"),
+            *(("1", "Treasury Department", "Entity", name, "", "") for name in sanctioned),
+            ("2", "Bureau of Industry and Security", "", "MADE UP TRADING CO", "; ".join(aliases),
+             "US FEIN, 00-0888888; Registration Number, 00-0777777, PA"),
+            ("3", "Treasury Department", "Individual", "PERSON, Made Up", "MADE UP PERSONS CLUB",
+             "US FEIN, 00-0666666"),
         ],
-        sources.SANCTIONED_ALIASES: [
-            *(("900", str(n), "aka", name, "-0- ") for n, name in enumerate(aliases)),
-            ("901", "99", "aka", "MADE UP PERSONS CLUB", "-0- "),
-            ("\x1a",),
+        sources.EXCLUDED: [
+            ("Classification", "Name", "Last", "City", "State / Province", "Cross-Reference"),
+            ("Firm", "Made Up Contractors LLC", "", "Reno", "NV",
+             f"(also {', '.join(excluded)})" if excluded else ""),
+            ("Individual", "", "Person", "Reno", "NV", "(also MADE UP PERSONS CLUB)"),
+        ],
+        sources.EXCLUDED_FROM_HEALTH_CARE: [
+            ("LASTNAME", "FIRSTNAME", "BUSNAME", "CITY", "STATE"),
+            ("PERSON", "MADE UP", "", "RENO", "NV"),
+            *(("", "", name, "RENO", "NV") for name in ("MADE UP CLINIC", *from_health_care)),
         ],
     }  # fmt: skip
     for source, content in rows.items():
         path = data_dir / source.folder / source.name / published / source.filename
         path.parent.mkdir(parents=True, exist_ok=True)
-        starts_with_a_mark = source.folder == "lists" and "california" in source.name
-        with path.open("w", encoding="utf-8-sig" if starts_with_a_mark else "utf-8") as file:
-            csv.writer(file).writerows(content)
+        text = io.StringIO()
+        csv.writer(text).writerows(content)
+        if path.suffix == ".ZIP":
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("exclusions.CSV", text.getvalue())
+        else:
+            starts_with_a_mark = "california" in source.name
+            path.write_text(text.getvalue(), "utf-8-sig" if starts_with_a_mark else "utf-8")
         noon = dt.datetime.fromisoformat(f"{checked or published}T12:00:00+00:00").timestamp()
         os.utime(path, (noon, noon))
 

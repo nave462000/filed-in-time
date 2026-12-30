@@ -14,8 +14,8 @@ ignores, and keeps each version in a folder named for the day it was published.
 
 `filed-in-time pace` also reads that archive's lists for other months, without keeping a copy.
 
-Four more files say [who we don't write to](screening.md): two from California, and the US Treasury's
-list of sanctioned organizations with its aliases. They go in `data/lists/`.
+Five more files say [who we don't write to](screening.md): two from California, and three lists of
+organizations that the federal government has sanctioned or barred. They go in `data/lists/`.
 
 If one file can't be had, `fetch` still gets the others and then says which one is missing. It also
 turns a file down if it has no date, is older than the copy that's here already, or is less than

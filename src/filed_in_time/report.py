@@ -232,8 +232,8 @@ def _at_risk(report: Report) -> list[str]:
 def _left_out(report: Report) -> list[str]:
     everyone, left_out = report.at_risk.total(), report.left_out.total()
     return [
-        f"{_part(left_out, everyone)} of the groups at risk are left out, because a public "
-        "authority has acted against them. In California, missed paperwork alone can lead to that.",
+        f"{_part(left_out, everyone)} of the groups at risk are on a list of who to leave out. In "
+        "California, missed paperwork alone can lead to that.",
         _table(
             ("Why", "Groups", f"In {report.state}"),
             [

@@ -22,20 +22,25 @@ class Website:
         self.failures: list[int] = []
         self.missing_bytes = 0
         self.requests = 0
+        self.asked: list[str] = []
+        self.pages: dict[str, bytes] = {}
+        """What's at some addresses. The file is at all the others."""
         website = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 website.requests += 1
+                website.asked.append(self.path)
+                body = website.pages.get(self.path, website.body)
                 if website.failures:
                     self.send_error(website.failures.pop(0))
                     return
                 self.send_response(200)
                 if website.modified:
                     self.send_header("Last-Modified", website.modified)
-                self.send_header("Content-Length", str(len(website.body) + website.missing_bytes))
+                self.send_header("Content-Length", str(len(body) + website.missing_bytes))
                 self.end_headers()
-                self.wfile.write(website.body)
+                self.wfile.write(body)
 
             def log_message(self, *args: object) -> None:
                 pass
@@ -87,6 +92,19 @@ def test_knows_when_it_last_looked_for_a_newer_copy(website: Website, tmp_path: 
     assert not sources.fetch(website.source, tmp_path)[1]
     since = dt.datetime.now(dt.UTC) - sources.latest(website.source, tmp_path).checked
     assert abs(since) < dt.timedelta(minutes=1)
+
+
+def test_finds_a_file_that_gets_a_new_name_every_day(website: Website, tmp_path: Path) -> None:
+    here = website.source.url.removesuffix("/list.csv")
+    source = Source("daily", f"{here}/list_{{day}}.ZIP?public", "lists", listed_at=f"{here}/names")
+    website.pages = {"/names": b'["list_26362.ZIP", "list_26363.ZIP", "other_26364.ZIP"]'}
+    cached, downloaded = sources.fetch(source, tmp_path)
+    assert (cached.path.name, downloaded) == ("list.ZIP", True)
+    assert website.asked[-1] == "/list_26363.ZIP?public"
+    assert sources.latest(source, tmp_path) == cached
+    website.pages = {"/names": b"We are closed"}
+    with pytest.raises(sources.DownloadError, match="/names doesn't name a file"):
+        sources.fetch(source, tmp_path)
 
 
 def test_a_file_can_change_twice_in_a_day(website: Website, tmp_path: Path) -> None:
@@ -186,3 +204,7 @@ def test_every_real_source_uses_https() -> None:
     everything = (*sources.IRS, *sources.LISTS)
     assert all(source.url.startswith("https://") for source in everything)
     assert len({source.name for source in everything}) == len(everything)
+    assert [source.listed_at[:16] for source in everything if "{day}" in source.url] == [
+        "https://sam.gov/"
+    ]
+    assert not any(set("{}?%") & set(source.filename) for source in everything)

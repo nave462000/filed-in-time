@@ -9,8 +9,10 @@ from __future__ import annotations
 import datetime as dt
 import http.client
 import io
+import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -32,10 +34,12 @@ class Source(NamedTuple):
     name: str
     url: str
     folder: str = "irs"
+    listed_at: str = ""
+    """A page that names the newest file, if that changes every day. `url` has a gap for the day."""
 
     @property
     def filename(self) -> str:
-        return PurePosixPath(self.url).name
+        return PurePosixPath(urllib.parse.urlsplit(self.url).path).name.replace("_{day}", "")
 
 
 class CachedFile(NamedTuple):
@@ -80,13 +84,34 @@ REVOKED_IN_CALIFORNIA = Source(
     "https://www.ftb.ca.gov/file/business/types/charities-nonprofits/Revoked-list-combined.csv",
     "lists",
 )
+# Everyone the Treasury, State and Commerce departments have sanctioned or restricted, together.
 SANCTIONED = Source(
-    "treasury-sanctions", "https://www.treasury.gov/ofac/downloads/sdn.csv", "lists"
+    "federal-sanctions",
+    "https://data.trade.gov/downloadable_consolidated_screening_list/v1/consolidated.csv",
+    "lists",
 )
-SANCTIONED_ALIASES = Source(
-    "treasury-sanctions-aliases", "https://www.treasury.gov/ofac/downloads/alt.csv", "lists"
+_SAM = "https://sam.gov/api/prod/fileextractservices/v1/api"
+# Everyone a federal agency has suspended or barred from federal money, for fraud or otherwise.
+EXCLUDED = Source(
+    "federal-exclusions",
+    f"{_SAM}/download/Exclusions/Public%20V2/SAM_Exclusions_Public_Extract_V2_{{day}}.ZIP"
+    "?privacy=Public",
+    "lists",
+    listed_at=f"{_SAM}/listfiles?domain=Exclusions/Public%20V2&privacy=Public",
 )
-LISTS = (BARRED_IN_CALIFORNIA, REVOKED_IN_CALIFORNIA, SANCTIONED, SANCTIONED_ALIASES)
+# Some of these aren't on the list above: whoever is barred from Medicare and the like.
+EXCLUDED_FROM_HEALTH_CARE = Source(
+    "health-care-exclusions",
+    "https://oig.hhs.gov/exclusions/downloadables/UPDATED.csv",
+    "lists",
+)
+LISTS = (
+    BARRED_IN_CALIFORNIA,
+    REVOKED_IN_CALIFORNIA,
+    SANCTIONED,
+    EXCLUDED,
+    EXCLUDED_FROM_HEALTH_CARE,
+)
 
 
 class DownloadError(Exception):
@@ -111,8 +136,7 @@ def fetch(source: Source, data_dir: Path) -> tuple[CachedFile, bool]:
 
 
 def _fetch_once(source: Source, data_dir: Path) -> tuple[CachedFile, bool]:
-    request = urllib.request.Request(source.url, headers={"User-Agent": _USER_AGENT})  # noqa: S310
-    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+    with _open(_address(source)) as response:
         try:
             modified = parsedate_to_datetime(response.headers["Last-Modified"])
         except ValueError as error:
@@ -149,12 +173,30 @@ def _fetch_once(source: Source, data_dir: Path) -> tuple[CachedFile, bool]:
         return cached, True
 
 
+def _address(source: Source) -> str:
+    """Where the newest file is right now."""
+    if not source.listed_at:
+        return source.url
+    before, _, after = PurePosixPath(urllib.parse.urlsplit(source.url).path).name.partition("{day}")
+    with _open(source.listed_at) as response:
+        page = response.read().decode("utf-8", "replace")
+    days = re.findall(rf"{re.escape(before)}(\d+){re.escape(after)}", page)
+    if not days:
+        raise DownloadError(f"{source.listed_at} doesn't name a file")
+    return source.url.replace("{day}", max(days))
+
+
+def _open(url: str) -> http.client.HTTPResponse:
+    request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})  # noqa: S310
+    response: http.client.HTTPResponse = urllib.request.urlopen(request, timeout=60)  # noqa: S310
+    return response
+
+
 @contextmanager
 def stream(source: Source) -> Iterator[Iterable[str]]:
     """Read a whole CSV file straight from the web, without keeping a copy."""
-    request = urllib.request.Request(source.url, headers={"User-Agent": _USER_AGENT})  # noqa: S310
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+        with _open(source.url) as response:
             yield io.TextIOWrapper(response, ENCODING, newline="")
             # A connection that breaks off looks like the end of the file.
             if response.length:
