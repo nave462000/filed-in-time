@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from fake_claude import ANSWER, NOT_FOUND
-from made_up import TODAY, chapter, write_irs_files
+from made_up import TODAY, chapter, write_irs_files, write_lists
 from test_research import TARGET
 
 from filed_in_time import outreach
@@ -67,6 +67,24 @@ def test_drafts_one_email_listing_that_parents_own_chapters(data: Path) -> None:
     )
     assert "00-0000001" in draft.message.body
     assert "00-0000002" not in draft.message.body, "another parent's chapter"
+
+
+def test_names_no_chapter_that_an_authority_has_acted_against(data: Path) -> None:
+    """The head office can't be asked to help one that has been barred."""
+    chapters = [chapter(1, "0042"), chapter(3, "0042"), chapter(2, "0043")]
+    files = {n: Month(2023, 12) for n in (1, 2, 3)}
+    write_irs_files(data, now=chapters, last_filed=files, barred={3: "Revoked"})
+    run(data, "parents", "--draft", "--today", "2026-12-29")
+    with open_store(data) as store:
+        (draft,) = store.drafts()
+        assert [subject.ein for subject in draft.subjects] == ["000000001"]
+    assert "00-0000003" not in draft.message.body
+    assert draft.message.subject.startswith("1 Chess League")
+
+    write_lists(data, {1: "Revoked", 3: "Revoked"}, published="2026-12-28")
+    run(data, "parents", "--draft", "--today", "2026-12-29")
+    with open_store(data) as store:
+        assert store.drafts() == [draft], "with nobody left to name, there's nothing to write"
 
 
 def test_drafting_again_replaces_the_old_draft(data: Path) -> None:

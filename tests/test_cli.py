@@ -69,7 +69,7 @@ def test_one_file_that_cannot_be_had_does_not_keep_the_others_away(
     )
     output = capsys.readouterr().out
     assert "snapshot saved" in output
-    assert "treasury-sanctions-aliases: downloaded the copy from 2026-12-16" in output
+    assert "health-care-exclusions: downloaded the copy from 2026-12-16" in output
 
 
 def test_fetch_always_leaves_a_snapshot(
@@ -83,7 +83,7 @@ def test_fetch_always_leaves_a_snapshot(
     assert (data_dir / "snapshots" / "epostcards-2026-12-24.csv.gz").exists()
     output = capsys.readouterr().out
     assert "snapshot saved" in output
-    assert "treasury-sanctions: already have the copy from 2026-12-16" in output
+    assert "federal-sanctions: already have the copy from 2026-12-16" in output
 
     run(data_dir, "fetch")
     assert "snapshot saved" not in capsys.readouterr().out
@@ -148,7 +148,7 @@ def test_reads_no_site_of_a_group_that_is_left_out(
 ) -> None:
     write_lists(with_websites, barred={1: "Revoked"}, published="2027-01-06")
     run(with_websites, "websites", *DATES)
-    assert "1 of 4 groups are left out, because a public authority" in capsys.readouterr().out
+    assert "1 of 4 groups are left out, because they" in capsys.readouterr().out
     with open_store(with_websites) as store:
         assert store.sites().keys() == {"000000002", "000000005"}
 

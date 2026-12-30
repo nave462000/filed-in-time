@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -118,15 +119,77 @@ def test_finds_a_sanctioned_organization_by_name_or_alias(
     assert reason(tmp_path, name, "RENO", "NV") == (Reason.SANCTIONED if left_out else "")
 
 
+def test_leaves_out_everyone_the_government_lists_for_terrorism(tmp_path: Path) -> None:
+    """The two short lists are built in. The long one is downloaded."""
+    write_lists(tmp_path, {})
+    screen = screening.load(tmp_path)
+    names = ("Holy Land Foundation for Relief & Development", "TAMIL FOUNDATION INC", "Al-Manar")
+    for name in (*names, *screening.TERRORISM):
+        assert screen.reason("000000001", name, "RENO", "NV") == Reason.SANCTIONED, name
+    assert len(screening.TERRORISM) > 130
+
+
+def test_a_sanctioned_organization_can_go_by_its_tax_id(tmp_path: Path) -> None:
+    write_lists(tmp_path, {})
+    screen = screening.load(tmp_path)
+    assert screen.reason("000888888", "NEW NAME", "RENO", "NV") == Reason.SANCTIONED
+    for foreign_or_a_persons in ("000777777", "000666666"):
+        assert screen.reason(foreign_or_a_persons, "NEW NAME", "RENO", "NV") is None
+
+
+@pytest.mark.parametrize(
+    ("name", "left_out"),
+    [
+        ("Made Up Contractors", True),
+        ("ROGUE HELPERS INC", True),  # Another name of theirs.
+        ("Clinic of No Return", True),
+        ("MADE UP PERSONS CLUB", False),
+        ("ROGUE HELPER INC", False),
+        ("A OF THE", False),
+    ],
+)
+def test_leaves_out_the_namesake_of_anyone_a_federal_agency_has_barred(
+    tmp_path: Path, name: str, left_out: bool
+) -> None:
+    """Even in another state. It costs a few groups, and it's the careful way."""
+    clinics = ["CLINIC OF NO RETURN"]
+    write_lists(tmp_path, {}, excluded=["Rogue Helpers", "The"], from_health_care=clinics)
+    assert reason(tmp_path, name, "FARGO", "ND") == (Reason.EXCLUDED if left_out else "")
+
+
+def test_the_owner_can_keep_a_list_of_their_own(tmp_path: Path) -> None:
+    write_lists(tmp_path, {2: "Revoked"})
+    assert reason(tmp_path) == ""
+    listed = "# My own list\n\n00-0000001 named in a press release\n  000000002\n"
+    screening.own_list(tmp_path).write_text(listed)
+    assert reason(tmp_path) == Reason.OWN_LIST
+    screen = screening.load(tmp_path)
+    assert screen.reason("000000002", "GARDEN CLUB", "RENO", "NV") == Reason.BARRED
+    assert screen.reason("000000003", "GARDEN CLUB", "RENO", "NV") is None
+
+
+@pytest.mark.parametrize("line", ["Garden Club", "12-345678", "123456789012", "see 00-0000001"])
+def test_no_line_of_the_owners_list_is_skipped(tmp_path: Path, line: str) -> None:
+    """They'd think that the group is left out."""
+    write_lists(tmp_path, {})
+    screening.own_list(tmp_path).write_text(f"00-0000001\n{line}\n")
+    with pytest.raises(FormatError, match=r"leave-out\.txt, line 2: it has to start with a tax ID"):
+        screening.load(tmp_path)
+
+
 def test_the_gravest_reason_comes_first(tmp_path: Path) -> None:
     write_lists(
         tmp_path,
         {1: "Revoked"},
         revoked=[("GARDEN CLUB", "FRESNO")],
         sanctioned=["GARDEN CLUB"],
+        excluded=["GARDEN CLUB"],
     )
     assert reason(tmp_path) == Reason.SANCTIONED
-    write_lists(tmp_path, {1: "Revoked"}, revoked=[("GARDEN CLUB", "FRESNO")])
+    fresno = [("GARDEN CLUB", "FRESNO")]
+    write_lists(tmp_path, {1: "Revoked"}, revoked=fresno, excluded=["GARDEN CLUB"])
+    assert reason(tmp_path) == Reason.EXCLUDED
+    write_lists(tmp_path, {1: "Revoked"}, revoked=fresno)
     assert reason(tmp_path) == Reason.BARRED
 
 
@@ -156,7 +219,8 @@ def test_the_tax_board_cuts_long_town_names_off(tmp_path: Path, listed: str, our
         (sources.BARRED_IN_CALIFORNIA, lambda text: text.splitlines()[0]),
         (sources.BARRED_IN_CALIFORNIA, lambda text: text.replace("Suspended", "On hold")),
         (sources.REVOKED_IN_CALIFORNIA, lambda text: text.splitlines()[0]),
-        (sources.SANCTIONED, lambda text: text.replace("-0- ", "organization")),
+        (sources.SANCTIONED, lambda text: text.replace("Security,,", "Security,Vessel,")),
+        (sources.EXCLUDED_FROM_HEALTH_CARE, lambda text: text.replace("MADE UP CLINIC", "")),
     ],
 )
 def test_a_list_that_names_nobody_clears_nobody(
@@ -170,6 +234,14 @@ def test_a_list_that_names_nobody_clears_nobody(
         screening.load(tmp_path)
 
 
+def test_neither_does_an_empty_one_in_a_zip_file(tmp_path: Path) -> None:
+    write_lists(tmp_path, {})
+    with zipfile.ZipFile(sources.latest(sources.EXCLUDED, tmp_path).path, "w") as archive:
+        archive.writestr("exclusions.CSV", "Classification,Name,Cross-Reference\n")
+    with pytest.raises(FormatError, match="doesn't name anyone to leave out"):
+        screening.load(tmp_path)
+
+
 @pytest.mark.parametrize("source", sources.LISTS)
 def test_says_so_when_a_list_is_missing_or_laid_out_differently(
     tmp_path: Path, source: sources.Source
@@ -177,6 +249,10 @@ def test_says_so_when_a_list_is_missing_or_laid_out_differently(
     with pytest.raises(MissingFileError, match="Run: filed-in-time fetch"):
         screening.load(tmp_path)
     write_lists(tmp_path, {})
-    sources.latest(source, tmp_path).path.write_text("something,else\n1,2\n")
+    path = sources.latest(source, tmp_path).path
+    path.write_text("something,else\n1,2\n")
+    if path.suffix == ".ZIP":
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("exclusions.CSV", "something,else\n1,2\n")
     with pytest.raises(FormatError, match=source.filename):
         screening.load(tmp_path)

@@ -255,11 +255,12 @@ def _actions(draft: Draft, decision: Decision | None, token: str) -> Html:
         said = ""
         approve = fill(
             """<form method="post" action="{path}/approve">{token}
-<input type="hidden" name="fingerprint" value="{fingerprint}">
+<input type="hidden" name="fingerprint" value="{fingerprint}">{looked}
 <button class="go">Approve this exact message to {address}</button></form>""",
             path=path,
             token=_token(token),
             fingerprint=draft.fingerprint,
+            looked=_have_you_looked(draft) if needs_a_look(draft) else Html(""),
             address=draft.address,
         )
     return fill(
@@ -270,6 +271,23 @@ def _actions(draft: Draft, decision: Decision | None, token: str) -> Html:
         reject=Html("")
         if decision and decision.verdict == "rejected"
         else _reject_form(path, token),
+    )
+
+
+def needs_a_look(draft: Draft) -> bool:
+    """Whether the owner has to look for trouble before approving it.
+
+    For a single group, they did that when they confirmed its contact.
+    """
+    return draft.organization_key.startswith("parent:") and not draft.is_answer
+
+
+def _have_you_looked(draft: Draft) -> Html:
+    return fill(
+        """<p>First search {search} for charges, lawsuits, fraud or a government action.</p>
+<label class="choice"><input type="checkbox" name="looked" value="yes" required> I looked, and found
+nothing that should stop this</label>""",
+        search=_search_for_trouble(draft.organization),
     )
 
 
@@ -789,12 +807,18 @@ def finding_detail(finding: Finding, left_out: str, shared: Sequence[str], token
     )
 
 
-def _search_for_trouble(finding: Finding) -> str:
-    """A web search for news that this group, or someone who runs it, is accused of something."""
-    target = finding.target
-    name = finding.answer["name"] or messages.tidy_name(target.name)
-    words = "(lawsuit OR charged OR fraud OR investigation)"
-    query = f'"{name}" {target.city.title()} {target.state} {words}'
+def _search_for_trouble(name: str, place: str = "") -> Html:
+    """Links that search for news that a group, or someone who runs it, is accused of something."""
+    words = "(lawsuit OR charged OR indicted OR fraud OR sanctions OR investigation)"
+    return fill(
+        """<a href="{web}" target="_blank" rel="noopener noreferrer">the web</a> and
+<a href="{justice}" target="_blank" rel="noopener noreferrer">the Justice Department's site</a>""",
+        web=_search(f'"{name}" {place} {words}'),
+        justice=_search(f'site:justice.gov "{name}"'),
+    )
+
+
+def _search(query: str) -> str:
     return f"https://duckduckgo.com/?{urllib.parse.urlencode({'q': query})}"
 
 
@@ -819,19 +843,24 @@ def _check_form(finding: Finding, token: str) -> Html:
 <h2>Your check</h2><p>Open each source and read it yourself.</p>
 <fieldset><legend>Do the sources show this same group?</legend>{same}</fieldset>
 <fieldset><legend>Would this contact reach someone who runs it today?</legend>{usable}</fieldset>
-<fieldset><legend>Is there a reason not to write to them?</legend>
-<p><a href="{search}" target="_blank" rel="noopener noreferrer">Search the web for trouble</a>, such
-as charges or lawsuits.</p>
-<label class="choice"><input type="checkbox" name="left_out" value="yes"{left_out}> Leave this group
-out</label></fieldset>
+<fieldset><legend>Are they in trouble with the authorities?</legend>
+<p>Search {search} for charges, lawsuits, fraud or a government action.</p>
+<label class="choice"><input type="radio" name="trouble" value="no" required{clear}> I looked, and
+found nothing</label>
+<label class="choice"><input type="radio" name="trouble" value="yes" required{trouble}> Yes, or I'm
+not sure. Leave them out</label></fieldset>
 <label>Note, if you like <input name="note" value="{note}"></label>
 <button class="go">Save</button></form>""",
         ein=finding.target.ein,
         token=_token(token),
         same=choices("same_group", check.same_group if check else ""),
         usable=choices("usable", check.usable if check else ""),
-        search=_search_for_trouble(finding),
-        left_out=Html(" checked") if check and check.left_out else Html(""),
+        search=_search_for_trouble(
+            finding.answer["name"] or messages.tidy_name(finding.target.name),
+            f"{finding.target.city.title()} {finding.target.state}",
+        ),
+        clear=Html(" checked") if check and not check.left_out else Html(""),
+        trouble=Html(" checked") if check and check.left_out else Html(""),
         note=check.note if check else "",
     )
 

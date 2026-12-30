@@ -101,25 +101,48 @@ def test_shows_a_draft_beside_its_evidence(browser: Browser) -> None:
 
 
 def test_approving_records_it_for_that_exact_text(browser: Browser, data: Path) -> None:
-    reply = browser.submit(PAGE, f"{PAGE}/approve")
+    reply = browser.submit(PAGE, f"{PAGE}/approve", looked="yes")
     assert (reply.status, reply.headers["Location"]) == (303, "/?done=approved")
     assert approved(data) == [DRAFT]
     assert "You approved this exact message" in browser.get(PAGE).text
 
 
+def test_nobody_approves_a_message_to_a_parent_without_looking_for_trouble(
+    browser: Browser, data: Path
+) -> None:
+    """No list has every charge or lawsuit, so a person has to look."""
+    text = html.unescape(browser.get(PAGE).text)
+    assert 'href="https://duckduckgo.com/?q=%22Chess+League%22++%28lawsuit+OR+charged' in text
+    assert 'href="https://duckduckgo.com/?q=site%3Ajustice.gov+%22Chess+League%22"' in text
+    reply = browser.submit(PAGE, f"{PAGE}/approve")
+    assert (reply.status, approved(data)) == (400, [])
+    assert "Search for charges and lawsuits first" in reply.text
+
+
+def test_for_a_single_group_that_was_part_of_checking_its_contact(
+    browser: Browser, data: Path
+) -> None:
+    where = f"/drafts/group:{TARGET.ein}"
+    with open_store(data) as store:
+        store.save([DRAFT._replace(key=f"group:{TARGET.ein}")])
+    assert 'name="looked"' in browser.get(PAGE).text
+    assert 'name="looked"' not in browser.get(where).text
+    assert browser.submit(where, f"{where}/approve").status == 303
+
+
 def test_editing_cancels_an_approval(browser: Browser, data: Path) -> None:
-    browser.submit(PAGE, f"{PAGE}/approve")
+    browser.submit(PAGE, f"{PAGE}/approve", looked="yes")
     body = DRAFT.message.body.replace("Hello", "Dear friends").replace("\n", "\r\n")
     fields = {"address": DRAFT.address, "subject": DRAFT.message.subject, "body": body}
     assert browser.submit(f"{PAGE}/edit", f"{PAGE}/edit", **fields).status == 303
     assert approved(data) == []
     assert "Approve this exact message" in browser.get(PAGE).text
-    browser.submit(PAGE, f"{PAGE}/approve")
+    browser.submit(PAGE, f"{PAGE}/approve", looked="yes")
     assert approved(data)[0].message.body.startswith("Dear friends,\n")
 
 
 def test_saving_without_a_change_keeps_the_approval(browser: Browser, data: Path) -> None:
-    browser.submit(PAGE, f"{PAGE}/approve")
+    browser.submit(PAGE, f"{PAGE}/approve", looked="yes")
     body = DRAFT.message.body.replace("\n", "\r\n")
     fields = {"address": DRAFT.address, "subject": DRAFT.message.subject, "body": body}
     browser.submit(f"{PAGE}/edit", f"{PAGE}/edit", **fields)
@@ -134,7 +157,7 @@ def test_an_old_tab_cannot_approve_text_it_never_showed(browser: Browser, data: 
     assert fingerprint
     with open_store(data) as store:
         store.edit(DRAFT.key, "other@chess.example", DRAFT.message)
-    form = {"token": token[1], "fingerprint": fingerprint[1]}
+    form = {"token": token[1], "fingerprint": fingerprint[1], "looked": "yes"}
     reply = browser.post(f"{PAGE}/approve", form)
     assert reply.status == 409
     assert "changed since you opened it" in reply.text
@@ -233,7 +256,7 @@ def test_checking_research_by_hand(browser: Browser, data: Path) -> None:
     assert "hello@garden.example" in text
     assert "Not found on the page" in text
     where = "/research/000000001"
-    browser.submit(where, where, same_group="yes", usable="no", note="Old address")
+    browser.submit(where, where, same_group="yes", usable="no", note="Old address", trouble="no")
     assert "1 of 1 checked by hand" in browser.get("/research").text
     with open_store(data) as store:
         check = store.findings()[0].hand_check
@@ -247,17 +270,28 @@ def test_a_group_can_be_left_out_by_hand(data: Path, browser: Browser) -> None:
         store.save_sample([TARGET])
         store.save_finding(TARGET, ANSWER, FOUND.page_checks)
     text = html.unescape(browser.get(where).text)
+    assert trouble(text) == [("no", ""), ("yes", "")], "it suggests no answer"
     search = "https://duckduckgo.com/?q=%22Example+Garden+Club%22+Oakland+CA+%28lawsuit+OR+charged"
     assert f'href="{search}' in text
-    browser.submit(where, where, same_group="yes", usable="yes", left_out="yes")
+    assert "q=site%3Ajustice.gov+%22Example+Garden+Club%22" in text
+    assert browser.submit(where, where, same_group="yes", usable="yes").status == 400
+    with open_store(data) as store:
+        assert store.findings()[0].hand_check is None, "it asks for an answer about trouble"
+    browser.submit(where, where, same_group="yes", usable="yes", trouble="yes")
     assert "Left out" in browser.get("/research").text
-    assert 'name="left_out" value="yes" checked' in browser.get(where).text
+    assert trouble(browser.get(where).text) == [("no", ""), ("yes", " checked")]
     with open_store(data) as store:
         assert not store.holds_up(TARGET.ein)
         assert not store.findings()[0].holds_up
-    browser.submit(where, where, same_group="yes", usable="yes")
+    browser.submit(where, where, same_group="yes", usable="yes", trouble="no")
     with open_store(data) as store:
         assert store.holds_up(TARGET.ein), "the owner can change their mind"
+    assert trouble(browser.get(where).text) == [("no", " checked"), ("yes", "")]
+
+
+def trouble(page: str) -> list[tuple[str, str]]:
+    """The answers about trouble that a page offers. The browser insists on one."""
+    return re.findall(r'name="trouble" value="(\w+)" required( checked)?', page)
 
 
 def test_a_group_that_an_authority_has_acted_against_is_left_out(
@@ -305,7 +339,7 @@ def test_goes_from_one_contact_to_the_next(data: Path, browser: Browser) -> None
 
     def check(number: int) -> str:
         where = f"/research/00000000{number}"
-        reply = browser.submit(where, where, same_group="yes", usable="yes")
+        reply = browser.submit(where, where, same_group="yes", usable="yes", trouble="no")
         return str(reply.headers["Location"])
 
     assert check(3) == "/research/000000004?done=next"
@@ -344,7 +378,7 @@ def ready(data: Path, browser: Browser, **changes: object) -> None:
         store.save([draft])
         store.save_standings({ONE.ein: STILL})
         store.save_screening({draft.organization_key: ""}, NEWEST)
-    browser.submit(PAGE, f"{PAGE}/approve")
+    browser.submit(PAGE, f"{PAGE}/approve", looked="yes")
 
 
 def sent(data: Path) -> list[Sent]:
@@ -353,7 +387,7 @@ def sent(data: Path) -> list[Sent]:
 
 
 def test_says_why_an_approved_draft_has_to_wait(browser: Browser) -> None:
-    browser.submit(PAGE, f"{PAGE}/approve")
+    browser.submit(PAGE, f"{PAGE}/approve", looked="yes")
     text = browser.get(PAGE).text
     assert "Approved, but it can't go out" in text
     assert "record which groups" in text

@@ -42,7 +42,8 @@ filed-in-time research --draft
 filed-in-time review
 ```
 
-The first writes to [parent organizations](parents.md), the second to groups whose
+The first writes to [parent organizations](parents.md). Before you can approve one of those, the page
+asks you to search for charges and lawsuits against them. The second writes to groups whose
 [contact](research.md) you've checked. The page asks once for the sender's name and postal address. They go
 at the end of every message, and nothing can be approved without them.
 
@@ -56,9 +57,9 @@ message, until you've confirmed its contact there. For each one:
 1. Open the sources. In most browsers, each opens at the quote and marks it.
 2. Say whether they show the same group, and whether the contact would reach someone who runs it
    today. "Unsure" is a fine answer, and it leaves the group out.
-3. If you'd rather not write to them at all, tick the box for that. A link there searches the web for
-   news of charges or lawsuits. [Public lists](screening.md) have been checked already, and the page
-   says so if the group is on one.
+3. Follow the two links that search for charges, lawsuits, fraud or a government action, and say what
+   you found. If you're not sure, the group is left out. [Official lists](screening.md) have been
+   checked already, and the page says so if the group is on one.
 4. Save. The next one comes up by itself.
 
 A few in a hundred are wrong, so do look. Most come from sites that aren't the group's any more, and
