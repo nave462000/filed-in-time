@@ -23,6 +23,7 @@ from test_sending import NEWEST, ONE, STILL, TODAY
 from test_store import DRAFT, bounce_back
 
 from filed_in_time import answers, messages, review, review_pages
+from filed_in_time.cli import main
 from filed_in_time.messages import UNKNOWN_SENDER
 from filed_in_time.pages import PageCheck
 from filed_in_time.store import Draft, Evidence, HandCheck, Kind, Sent, open_store
@@ -100,6 +101,20 @@ def test_shows_a_draft_beside_its_evidence(browser: Browser) -> None:
     assert "Dated 2026-10" in text
     assert "opened Dec 7, 2026" in text
     assert 'href="https://chess.example#:~:text=a%20quote"' in text
+
+
+def test_says_so_if_the_page_is_open_in_another_window(data: Path) -> None:
+    """Such as the one from before an update."""
+    server = review.make_server(data, 0)
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            main(["--data-dir", str(data), "review", "--port", str(server.server_port)])
+    finally:
+        server.server_close()
+    assert f"something else is using port {server.server_port} on this computer" in str(
+        stopped.value
+    )
+    assert f"--port {server.server_port + 1}" in str(stopped.value)
 
 
 def test_approving_records_it_for_that_exact_text(browser: Browser, data: Path) -> None:

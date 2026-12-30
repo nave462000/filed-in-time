@@ -51,6 +51,7 @@ _EXPECTED = (
     mail.MailError,
     trial.PlanError,
     websites.OfflineError,
+    review.PortError,
 )
 
 
@@ -473,9 +474,9 @@ def _review(args: argparse.Namespace) -> None:
         except sources.MissingFileError:
             return None  # Drafts can be read without the IRS files, just not sent.
 
-    with open_store(args.data_dir) as store:
-        newest(store)  # Slow the first time after a download, so do it before the page opens.
     server = review.make_server(args.data_dir, args.port, newest)
+    with open_store(args.data_dir) as store:
+        newest(store)  # Slow the first time after a download, so do it before anyone opens it.
     print(f"Open http://127.0.0.1:{server.server_port}/ and press Ctrl+C here when done.")
     with contextlib.suppress(KeyboardInterrupt):
         server.serve_forever()
